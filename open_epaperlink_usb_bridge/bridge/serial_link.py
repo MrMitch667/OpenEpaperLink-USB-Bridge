@@ -27,6 +27,8 @@ class SerialLink:
         self._sequence = 0
         self._pending: dict[int, asyncio.Future] = {}
         self._write_lock = asyncio.Lock()
+        # Protocol v2 uses stop-and-wait for control messages in each direction.
+        self._request_lock = asyncio.Lock()
         self._event_queue: deque[dict] = deque(maxlen=128)
         self.radio_info: dict = {}
         self.status: dict = {}
