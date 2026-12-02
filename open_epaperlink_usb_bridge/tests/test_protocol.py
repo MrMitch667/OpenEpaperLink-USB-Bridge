@@ -16,7 +16,11 @@ class ProtocolTests(unittest.TestCase):
 
     def test_frame_roundtrip(self):
         frame = Frame(0x01, 0xFE, 0, b"\x00hello\xff")
-        self.assertEqual(decode_frame(encode_frame(frame)[:-1]).payload, frame.payload)
+        decoded = decode_frame(encode_frame(frame)[:-1])
+        self.assertEqual(decoded.message_type, frame.message_type)
+        self.assertEqual(decoded.sequence, frame.sequence)
+        self.assertEqual(decoded.flags, frame.flags)
+        self.assertEqual(decoded.payload, frame.payload)
 
     def test_crc_rejects_corruption(self):
         encoded = bytearray(encode_frame(Frame(1, 1, 0, b"payload"))[:-1])
