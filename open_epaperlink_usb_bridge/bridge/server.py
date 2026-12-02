@@ -20,8 +20,8 @@ class APServer:
         self.started = time.time()
         self.config = {
             "channel": 25,
-            "subghz_channel": 0,
-            "tx_power": 0,
+            "subghz_channel": 255,
+            "tx_power": 127,
             "led": 255,
             "lock": 0,
             "log": 0,
