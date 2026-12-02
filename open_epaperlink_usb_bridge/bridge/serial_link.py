@@ -246,5 +246,7 @@ class SerialLink:
                 self.status = p.decode_status(response.payload)
             except Exception:
                 _LOGGER.exception("Radio heartbeat failed")
+                if self.writer:
+                    self.writer.close()
                 raise
             await asyncio.sleep(1)
