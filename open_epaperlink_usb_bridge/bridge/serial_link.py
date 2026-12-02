@@ -112,7 +112,7 @@ class SerialLink:
                     pass
 
     async def _ascii_handshake(self) -> None:
-        async def read_until_ack(timeout: float = 2.0) -> bytes:
+        async def read_until_ack(timeout: float = 2.0, quiet_period: float = 0.0) -> bytes:
             data = bytearray()
             async with asyncio.timeout(timeout):
                 while b"ACK>" not in data:
@@ -122,6 +122,19 @@ class SerialLink:
                     data.extend(chunk)
                     if len(data) > 1024:
                         data = data[-512:]
+
+            # ACK> is emitted before the NFO fields on some firmware builds.
+            # Collect the remainder until the serial stream has been quiet.
+            if quiet_period:
+                while len(data) <= 1024:
+                    try:
+                        async with asyncio.timeout(quiet_period):
+                            chunk = await self.reader.read(128)
+                    except TimeoutError:
+                        break
+                    if not chunk:
+                        raise ConnectionError("USB serial closed during ASCII negotiation")
+                    data.extend(chunk)
             return bytes(data)
 
         self.writer.write(b"RDY?")
@@ -129,11 +142,14 @@ class SerialLink:
         await read_until_ack()
         self.writer.write(b"NFO?")
         await self.writer.drain()
-        info = await read_until_ack()
+        info = await read_until_ack(quiet_period=0.10)
+        _LOGGER.debug("Radio NFO response: %r", info)
         try:
             caps = p.parse_capabilities(info)
         except ValueError as err:
-            raise RuntimeError(f"Could not read radio capabilities from NFO response: {err}") from err
+            raise RuntimeError(
+                f"Could not read radio capabilities from NFO response ({info!r}): {err}"
+            ) from err
         if not (caps & 1):
             raise RuntimeError(f"Radio does not advertise protocol-v2 framing (CAP={caps:04X})")
         self.writer.write(b"FRM1")
