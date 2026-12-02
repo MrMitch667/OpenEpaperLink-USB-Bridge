@@ -1,9 +1,28 @@
 import unittest
 
+from bridge.serial_link import parse_capabilities
 from bridge.protocol import (
     Frame, cobs_decode, cobs_encode, crc16_ccitt,
     decode_frame, encode_frame,
 )
+
+
+class CapabilityParsingTests(unittest.TestCase):
+    def test_parses_concatenated_firmware_nfo_response(self):
+        response = (
+            b"ACK> TYP>C6 VER>0025 MAC>DDA1C2FEFFB73148 "
+            b"ZCH>19ZPW>0APEN>00NOP>00CAP>004B"
+        )
+        self.assertEqual(parse_capabilities(response), 0x004B)
+
+    def test_parses_capability_field_with_whitespace(self):
+        self.assertEqual(parse_capabilities("ACK> TYP>C6 CAP>000B"), 0x000B)
+
+    def test_rejects_missing_or_malformed_capability_field(self):
+        for response in ("ACK> TYP>C6", "CAP>00ZZ", "CAP>004"):
+            with self.subTest(response=response):
+                with self.assertRaises(ValueError):
+                    parse_capabilities(response)
 
 
 class ProtocolTests(unittest.TestCase):
