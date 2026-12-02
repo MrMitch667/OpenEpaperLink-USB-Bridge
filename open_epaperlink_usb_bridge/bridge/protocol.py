@@ -5,6 +5,7 @@ https://github.com/MrMitch667/OpenEpaperLink/blob/feature/h2-usb-homeassistant/d
 """
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 
@@ -37,6 +38,19 @@ ACK = 0x7E
 NAK = 0x7F
 
 RESPONSE_TYPES = {HELLO_REPLY, STATUS, ACK, NAK}
+
+
+def parse_capabilities(response: bytes | str) -> int:
+    """Extract the four-digit CAP bitmask from an ASCII NFO response.
+
+    Firmware builds may concatenate fields (for example NOP>00CAP>004B)
+    rather than separating them with whitespace.
+    """
+    text = response.decode("ascii", errors="replace") if isinstance(response, bytes) else response
+    match = re.search(r"CAP>([0-9A-Fa-f]{4})(?![0-9A-Fa-f])", text)
+    if not match:
+        raise ValueError("NFO response does not contain a valid four-digit CAP field")
+    return int(match.group(1), 16)
 
 
 class FrameError(ValueError):
