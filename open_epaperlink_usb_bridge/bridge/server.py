@@ -121,11 +121,19 @@ class APServer:
     async def publish_radio_event(self, event: dict):
         if event.get("type") == "checkin":
             mac = event["mac"]
-            record = self.tags.setdefault(mac, {"mac": mac})
+            # The existing integration consumes the AP database field names.
+            # Protocol v2 CHECKIN does not contain battery, hardware type, or
+            # display metadata, so those values are intentionally left unknown.
+            record = self.tags.setdefault(mac, {
+                "mac": mac,
+                "alias": mac,
+                "hwType": None,
+                "contentMode": None,
+            })
             record.update({
-                "last_seen": int(time.time()),
-                "rssi": event.get("rssi", 0),
-                "lqi": event.get("lqi", 0),
+                "lastseen": int(time.time()),
+                "RSSI": event.get("rssi", 0),
+                "LQI": event.get("lqi", 0),
             })
             message = json.dumps({"tags": [record]})
             await self._broadcast(message)
