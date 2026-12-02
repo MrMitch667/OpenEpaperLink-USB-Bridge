@@ -173,6 +173,12 @@ class SerialLink:
             await self.writer.drain()
 
     async def request(self, message_type: int, payload: bytes = b"", expected: int = p.ACK) -> p.Frame:
+        async with self._request_lock:
+            return await self._request_unlocked(message_type, payload, expected)
+
+    async def _request_unlocked(
+        self, message_type: int, payload: bytes = b"", expected: int = p.ACK
+    ) -> p.Frame:
         if not self.writer:
             raise ConnectionError("serial device is not open")
         self._sequence = (self._sequence + 1) & 0xFF
@@ -204,6 +210,24 @@ class SerialLink:
             raise TimeoutError("radio request timed out")
         finally:
             self._pending.pop(sequence, None)
+
+    async def set_pending(
+        self, mac: str, data_version: int, data_size: int, data_type: int,
+        data_type_arg: int, next_checkin: int, ttl_min: int, preload: bool = False
+    ) -> None:
+        payload = struct.pack(
+            "<8sQIBBHHB",
+            bytes.fromhex(mac.replace(":", "")), data_version, data_size,
+            data_type, data_type_arg, next_checkin, ttl_min, 1 if preload else 0,
+        )
+        await self.request(p.SET_PENDING, payload)
+
+    async def send_data(self, data_version: int, data: bytes) -> None:
+        """Transfer a prepared tag-format image in 240-byte protocol chunks."""
+        for offset in range(0, len(data), 240):
+            chunk = data[offset:offset + 240]
+            payload = struct.pack("<QII", data_version, offset, len(data)) + chunk
+            await self.request(p.DATA_CHUNK, payload)
 
     async def set_config(
         self, channel: int = 0xFF, subghz_channel: int = 0xFF,
