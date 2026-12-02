@@ -1,0 +1,19 @@
+FROM ghcr.io/home-assistant/base:3.20
+
+ARG BUILD_VERSION
+ARG BUILD_ARCH
+
+LABEL   io.hass.name="OpenEpaperLink USB Bridge"   io.hass.description="USB Serial/JTAG bridge for OpenEPaperLink ESP32-H2"   io.hass.type="app"   io.hass.version="${BUILD_VERSION}"   io.hass.arch="${BUILD_ARCH}"
+
+WORKDIR /app
+
+RUN apk add --no-cache python3 py3-pip
+
+COPY requirements.txt /app/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
+
+COPY bridge /app/bridge
+COPY run.sh /run.sh
+RUN chmod a+x /run.sh
+
+CMD ["/run.sh"]
