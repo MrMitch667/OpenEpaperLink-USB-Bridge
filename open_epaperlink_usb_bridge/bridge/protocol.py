@@ -164,7 +164,7 @@ def decode_checkin(payload: bytes) -> dict:
         "<8sIbBBBHBQB21s", payload
     )
     return {
-        "mac": mac.hex(":").upper(),
+        "mac": mac.hex().upper(),
         "timestamp_us": timestamp,
         "rssi": rssi,
         "lqi": lqi,
