@@ -1,7 +1,7 @@
 import unittest
 
-from bridge.serial_link import parse_capabilities
 from bridge.protocol import (
+    parse_capabilities,
     Frame, cobs_decode, cobs_encode, crc16_ccitt,
     decode_frame, encode_frame,
 )
