@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import struct
 from collections import deque
 from typing import Awaitable, Callable
@@ -13,6 +14,19 @@ from . import protocol as p
 
 _LOGGER = logging.getLogger(__name__)
 EventHandler = Callable[[dict], Awaitable[None]]
+
+
+def parse_capabilities(response: bytes | str) -> int:
+    """Extract the four-digit CAP bitmask from an ASCII NFO response.
+
+    Firmware builds may concatenate fields (for example ``NOP>00CAP>004B``)
+    rather than separating them with whitespace.
+    """
+    text = response.decode("ascii", errors="replace") if isinstance(response, bytes) else response
+    match = re.search(r"CAP>([0-9A-Fa-f]{4})(?![0-9A-Fa-f])", text)
+    if not match:
+        raise ValueError("NFO response does not contain a valid four-digit CAP field")
+    return int(match.group(1), 16)
 
 
 class SerialLink:
@@ -128,14 +142,10 @@ class SerialLink:
         self.writer.write(b"NFO?")
         await self.writer.drain()
         info = await read_until_ack()
-        text = info.decode("ascii", errors="replace")
-        caps = 0
-        for token in text.split():
-            if token.startswith("CAP>"):
-                try:
-                    caps = int(token[4:], 16)
-                except ValueError:
-                    pass
+        try:
+            caps = parse_capabilities(info)
+        except ValueError as err:
+            raise RuntimeError(f"Could not read radio capabilities from NFO response: {err}") from err
         if not (caps & 1):
             raise RuntimeError(f"Radio does not advertise protocol-v2 framing (CAP={caps:04X})")
         self.writer.write(b"FRM1")
