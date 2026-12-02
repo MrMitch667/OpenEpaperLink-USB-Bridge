@@ -137,6 +137,15 @@ class APServer:
             })
             message = json.dumps({"tags": [record]})
             await self._broadcast(message)
+        elif event.get("type") == "data_needed":
+            _LOGGER.warning(
+                "Radio needs image data for %s (version %s, offset %s, length %s), "
+                "but image conversion and block serving are not implemented yet",
+                event.get("mac"), event.get("data_version"),
+                event.get("offset"), event.get("length"),
+            )
+        elif event.get("type") == "block_served":
+            _LOGGER.debug("Radio served block %s for %s", event.get("block_id"), event.get("mac"))
         elif event.get("type") in ("transfer_complete", "transfer_timeout"):
             _LOGGER.info("Radio reported %s for %s", event["type"], event.get("mac"))
         elif event.get("type") == "log":
