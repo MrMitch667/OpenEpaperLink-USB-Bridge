@@ -1,9 +1,16 @@
-FROM ghcr.io/home-assistant/base:3.20
+# Home Assistant publishes this as a multi-architecture image for amd64 and aarch64.
+# Pin the Alpine base version so builds are reproducible.
+FROM ghcr.io/home-assistant/base:3.24
 
 ARG BUILD_VERSION
 ARG BUILD_ARCH
 
-LABEL   io.hass.name="OpenEpaperLink USB Bridge"   io.hass.description="USB Serial/JTAG bridge for OpenEPaperLink ESP32-H2"   io.hass.type="app"   io.hass.version="${BUILD_VERSION}"   io.hass.arch="${BUILD_ARCH}"
+LABEL \
+  io.hass.name="OpenEpaperLink USB Bridge" \
+  io.hass.description="USB Serial/JTAG bridge for OpenEpaperLink ESP32-H2" \
+  io.hass.type="app" \
+  io.hass.version="${BUILD_VERSION}" \
+  io.hass.arch="${BUILD_ARCH}"
 
 WORKDIR /app
 
