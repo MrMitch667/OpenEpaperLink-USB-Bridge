@@ -64,32 +64,44 @@ class SerialLink:
         self.reader, self.writer = await serial_asyncio.open_serial_connection(
             url=self.device, baudrate=115200
         )
-        await self._ascii_handshake()
-        # The protocol specification requires a 20 ms quiet period before switching.
-        self.writer.transport.serial.baudrate = self.baudrate
-        await asyncio.sleep(0.020)
-        self._reader_task = asyncio.create_task(self._read_frames(), name="oepl-serial-reader")
-        hello = await self.request(p.HELLO, struct.pack("<BBH", 2, 1, 0x004F), expected=p.HELLO_REPLY)
-        self.radio_info = p.decode_hello_reply(hello.payload)
-        if self.radio_info["protocol_major"] != 2:
-            raise RuntimeError(f"Unsupported radio protocol major version {self.radio_info['protocol_major']}")
-        self.connected.set()
-        _LOGGER.info(
-            "Connected to OpenEPaperLink radio %s, firmware 0x%04X, cache %d KiB",
-            self.radio_info["mac"], self.radio_info["firmware_version"], self.radio_info["cache_kb"]
-        )
-        self._heartbeat_task = asyncio.create_task(self._heartbeat(), name="oepl-heartbeat")
         try:
-            await self._reader_task
+            await self._ascii_handshake()
+            # The protocol specification requires a 20 ms quiet period before switching.
+            self.writer.transport.serial.baudrate = self.baudrate
+            await asyncio.sleep(0.020)
+            self._reader_task = asyncio.create_task(self._read_frames(), name="oepl-serial-reader")
+            try:
+                hello = await self.request(
+                    p.HELLO, struct.pack("<BBH", 2, 1, 0x004F), expected=p.HELLO_REPLY
+                )
+                self.radio_info = p.decode_hello_reply(hello.payload)
+                if self.radio_info["protocol_major"] != 2:
+                    raise RuntimeError(
+                        f"Unsupported radio protocol major version {self.radio_info['protocol_major']}"
+                    )
+                self.connected.set()
+                _LOGGER.info(
+                    "Connected to OpenEPaperLink radio %s, firmware 0x%04X, cache %d KiB",
+                    self.radio_info["mac"], self.radio_info["firmware_version"],
+                    self.radio_info["cache_kb"],
+                )
+                self._heartbeat_task = asyncio.create_task(
+                    self._heartbeat(), name="oepl-heartbeat"
+                )
+                await self._reader_task
+            finally:
+                self.connected.clear()
+                if self._heartbeat_task:
+                    self._heartbeat_task.cancel()
+                    await asyncio.gather(self._heartbeat_task, return_exceptions=True)
+                if self._reader_task and not self._reader_task.done():
+                    self._reader_task.cancel()
+                    await asyncio.gather(self._reader_task, return_exceptions=True)
+                for future in self._pending.values():
+                    if not future.done():
+                        future.set_exception(ConnectionError("serial link disconnected"))
+                self._pending.clear()
         finally:
-            self.connected.clear()
-            for task in (self._heartbeat_task,):
-                if task:
-                    task.cancel()
-            for future in self._pending.values():
-                if not future.done():
-                    future.set_exception(ConnectionError("serial link disconnected"))
-            self._pending.clear()
             if self.writer:
                 self.writer.close()
                 try:
