@@ -19,3 +19,10 @@ jobs:
       - name: Run protocol tests
         working-directory: open_epaperlink_usb_bridge
         run: python -m unittest discover -s tests -v
+      - name: Build Home Assistant add-on image
+        run: >-
+          docker build
+          --build-arg BUILD_VERSION=0.1.1
+          --build-arg BUILD_ARCH=amd64
+          -t oepl-usb-bridge:test
+          open_epaperlink_usb_bridge
