@@ -218,7 +218,7 @@ def decode_event(frame: Frame) -> dict | None:
             "parts_requested": parts, "frames_sent": sent, "late_ms": late,
         }
     if frame.message_type == TAG_RETURN_DATA:
-        if len(frame.payload) < 14:
+        if len(frame.payload) < 15:
             raise FrameError("TAG_RETURN_DATA too short")
         mac, timestamp, rssi, lqi, length = struct.unpack("<8sIbBB", frame.payload[:15])
         data = frame.payload[15:]
