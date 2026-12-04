@@ -172,7 +172,12 @@ class SerialLink:
                     frame = p.decode_frame(encoded)
                     await self._handle_frame(frame)
                 except p.FrameError as err:
-                    _LOGGER.warning("Discarding invalid radio frame: %s", err)
+                    _LOGGER.warning(
+                        "Discarding invalid radio frame: %s (length=%d, raw=%s)",
+                        err,
+                        len(encoded),
+                        encoded.hex(" "),
+                    )
 
     async def _handle_frame(self, frame: p.Frame) -> None:
         if frame.flags & 0x01:
