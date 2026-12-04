@@ -62,6 +62,7 @@ class APServer:
         return web.json_response({
             "env": "OpenEpaperLink_ESP32_H2_USB_BRIDGE",
             "currtime": int(time.time()),
+            "uptime": int(time.time() - self.started),
             "heap": 0,
             "recordcount": len(self.tags),
             "dbsize": 0,
