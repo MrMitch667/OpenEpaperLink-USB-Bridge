@@ -79,9 +79,38 @@ class APServer:
         return web.json_response(self.config)
 
     async def get_db(self, request):
-        # The integration expects {tags: [...], continu: 0}; tag metadata
-        # is deliberately not fabricated until the full AP tag-record schema is mapped.
-        return web.json_response({"tags": list(self.tags.values()), "continu": 0})
+        """Return the AP-compatible tag database page.
+
+        The stock integration requests subsequent pages with ?pos=<index>.
+        Keep each response close to the stock AP's 5 KB JSON page size.
+        """
+        try:
+            position = int(request.query.get("pos", "0"))
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text="Invalid database position")
+        if position < 0:
+            raise web.HTTPBadRequest(text="Database position cannot be negative")
+
+        tags = list(self.tags.values())
+        if position >= len(tags):
+            return web.json_response({"tags": [], "continu": 0})
+
+        page = []
+        next_position = position
+        for index in range(position, len(tags)):
+            candidate = page + [tags[index]]
+            continuation = index + 1 if index + 1 < len(tags) else 0
+            encoded = json.dumps(
+                {"tags": candidate, "continu": continuation},
+                separators=(",", ":"),
+            )
+            if page and len(encoded.encode("utf-8")) > 5000:
+                break
+            page.append(tags[index])
+            next_position = index + 1
+
+        continuation = next_position if next_position < len(tags) else 0
+        return web.json_response({"tags": page, "continu": continuation})
 
     async def websocket(self, request):
         ws = web.WebSocketResponse(heartbeat=30)
@@ -107,6 +136,7 @@ class APServer:
             "psfree": 0,
             "rssi": 0,
             "apstate": 1 if self.radio.connected.is_set() else 0,
+            "uptime": int(time.time() - self.started),
         }
 
     async def _status_broadcast(self):
@@ -120,36 +150,90 @@ class APServer:
             await asyncio.sleep(10)
 
     async def publish_radio_event(self, event: dict):
-        if event.get("type") == "checkin":
-            mac = event["mac"]
-            # The existing integration consumes the AP database field names.
-            # Protocol v2 CHECKIN does not contain battery, hardware type, or
-            # display metadata, so those values are intentionally left unknown.
+        event_type = event.get("type")
+        if event_type == "checkin":
+            mac = str(event["mac"]).replace(":", "").upper()
+            now = int(time.time())
             record = self.tags.setdefault(mac, {
                 "mac": mac,
+                "hash": "0" * 32,
+                "lastseen": now,
+                "nextupdate": 0,
+                "nextcheckin": now + 60,
+                "pending": 0,
                 "alias": mac,
-                "hwType": None,
-                "contentMode": None,
+                "contentMode": 0,
+                "LQI": 0,
+                "RSSI": 0,
+                "temperature": 0,
+                "batteryMv": 0,
+                "hwType": 0,
+                "wakeupReason": 0,
+                "capabilities": 0,
+                "modecfgjson": "",
+                "isexternal": False,
+                "apip": "0.0.0.0",
+                "rotate": 0,
+                "lut": 0,
+                "invert": 0,
+                "updatecount": 0,
+                "updatelast": 0,
+                "ch": event.get("channel", 0),
+                "ver": 0,
+                "imgtype": 0,
+                "imgcrc": -1,
             })
-            record.update({
-                "lastseen": int(time.time()),
-                "RSSI": event.get("rssi", 0),
-                "LQI": event.get("lqi", 0),
-            })
-            message = json.dumps({"tags": [record]})
-            await self._broadcast(message)
-        elif event.get("type") == "data_needed":
+            record["lastseen"] = now
+            record["nextcheckin"] = now + 60
+            record["radioRSSI"] = event.get("rssi", 0)
+            record["radioLQI"] = event.get("lqi", 0)
+
+            # Short check-ins have an all-zero ADR. Match the stock AP: only
+            # replace tag-reported metadata when a full ADR contains a valid
+            # last-packet RSSI value.
+            tag_data = event.get("tag_data") or {}
+            if event.get("kind") == 0 and tag_data.get("last_packet_rssi", 0) != 0:
+                record.update({
+                    "LQI": tag_data["last_packet_lqi"],
+                    "RSSI": tag_data["last_packet_rssi"],
+                    "temperature": tag_data["temperature"],
+                    "batteryMv": tag_data["battery_mv"],
+                    "hwType": tag_data["hw_type"],
+                    "wakeupReason": tag_data["wakeup_reason"],
+                    "capabilities": tag_data["capabilities"],
+                    "ch": tag_data["current_channel"],
+                    "ver": tag_data["software_version"],
+                })
+
+            await self._broadcast(json.dumps({"tags": [record]}))
+            _LOGGER.info(
+                "Tag check-in: %s (kind=%s, RSSI=%s dBm, LQI=%s, hwType=0x%02X)",
+                mac, event.get("kind"), record["RSSI"], record["LQI"],
+                record["hwType"],
+            )
+
+        elif event_type == "data_needed":
             _LOGGER.warning(
-                "Radio needs image data for %s (version %s, offset %s, length %s), "
-                "but image conversion and block serving are not implemented yet",
+                "Radio needs image data for %s (version %s, offset %s, length %s); "
+                "image conversion and block delivery are not implemented yet",
                 event.get("mac"), event.get("data_version"),
                 event.get("offset"), event.get("length"),
             )
-        elif event.get("type") == "block_served":
-            _LOGGER.debug("Radio served block %s for %s", event.get("block_id"), event.get("mac"))
-        elif event.get("type") in ("transfer_complete", "transfer_timeout"):
-            _LOGGER.info("Radio reported %s for %s", event["type"], event.get("mac"))
-        elif event.get("type") == "log":
+        elif event_type == "block_served":
+            mac = str(event.get("mac", "")).replace(":", "").upper()
+            _LOGGER.debug("Radio served block %s for %s", event.get("block_id"), mac)
+            await self._broadcast(json.dumps({
+                "logMsg": f"{mac} block served block {event.get('block_id')}, "
+                          f"{event.get('frames_sent', 0)} frames"
+            }))
+        elif event_type in ("transfer_complete", "transfer_timeout"):
+            mac = str(event.get("mac", "")).replace(":", "").upper()
+            _LOGGER.info("Radio reported %s for %s", event_type, mac)
+            if event_type == "transfer_complete":
+                await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer complete"}))
+            else:
+                await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer timeout"}))
+        elif event_type == "log":
             _LOGGER.info("Radio: %s", event.get("text", ""))
 
     async def _broadcast(self, message: str):
@@ -170,6 +254,7 @@ class APServer:
         led = self._as_int(self.config.get("led"), 255)
         if self.radio.connected.is_set():
             await self.radio.set_config(channel, subghz, tx_power, flags, led)
+        await self._broadcast(json.dumps({"apitem": {"type": "change"}}))
         return web.json_response({"success": True})
 
     async def tag_command(self, request):
