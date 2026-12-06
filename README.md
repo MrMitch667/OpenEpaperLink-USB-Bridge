@@ -52,7 +52,7 @@ This release is still an integration-development build:
 - AP configuration keys are persisted and exposed to the integration. Only settings supported by the H2 radio (channel, transmit power, lock and LED brightness) are applied to the radio; Wi-Fi, TFT, sub-GHz and other S3/C6-specific options have no effect.
 - Full compatibility with every entity and service in the existing integration has not been demonstrated.
 - Tag OTA currently accepts application-only nRF52811 images such as `Newton_M3_Universal-ota.bin`. It validates the nRF52811 application vectors and rejects full-flash images such as `Newton_M3_Universal-full-flash.bin`. Upload one tag at a time and verify the tag reports its new firmware version after reboot.
-- OTA transfer is queued until the tag checks in; it is not an immediate push. A completed radio transfer is reported separately from successful boot of the new firmware.
+- OTA transfer is queued until the tag checks in; it is not an immediate push. The status changes to `completed` when the tag reports a different firmware version after reboot. If it returns with the same version, status is `returned_same_version`: the tag came back, but the bridge cannot prove that the running image changed.
 
 Unsupported operations return an explicit HTTP error instead of silently reporting success.
 
