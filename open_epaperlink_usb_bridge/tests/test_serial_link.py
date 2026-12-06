@@ -6,7 +6,7 @@ from bridge.serial_link import SerialLink
 class CapturingLink:
     def __init__(self):
         import asyncio
-        self.request_lock = asyncio.Lock()
+        self._request_lock = asyncio.Lock()
         self.active = 0
         self.max_active = 0
         self.chunks = []
