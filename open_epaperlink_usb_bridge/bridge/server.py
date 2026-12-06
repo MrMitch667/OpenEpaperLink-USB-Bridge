@@ -632,6 +632,11 @@ class APServer:
 <script>
 const form=document.querySelector('#update'),file=document.querySelector('#firmware'),fileinfo=document.querySelector('#fileinfo'),submit=document.querySelector('#submit'),result=document.querySelector('#result'),status=document.querySelector('#status');
 const minSize=8192,maxSize=180224;
+const query=new URLSearchParams(location.search);
+const requestedMac=query.get('mac');
+if(requestedMac&&Array.from(form.elements.mac.options).some(option=>option.value===requestedMac))form.elements.mac.value=requestedMac;
+const requestedFirmware=query.get('firmware');
+if(requestedFirmware)fileinfo.textContent='Requested firmware: '+requestedFirmware+'. Select the downloaded file below; browsers do not allow pages to prefill file inputs.';
 function describeFile(){const f=file.files&&file.files[0];if(!f){fileinfo.textContent='Select an OTA .bin file (expected size: 8,192–180,224 bytes).';return}fileinfo.textContent=f.name+' — '+f.size.toLocaleString()+' bytes'+(f.size<minSize||f.size>maxSize?' — INVALID SIZE':' — size OK');}
 file.addEventListener('change',describeFile);
 async function refresh(){try{const r=await fetch('/firmware/status');status.textContent=JSON.stringify(await r.json(),null,2)}catch(e){status.textContent=String(e)}}
