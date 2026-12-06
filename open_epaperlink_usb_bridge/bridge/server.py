@@ -620,7 +620,7 @@ class APServer:
 <title>OpenEPaperLink tag firmware update</title>
 <style>body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}label{display:block;margin:1rem 0 .35rem}input,select,button{font:inherit;padding:.65rem;max-width:100%}button{cursor:pointer;margin-top:1rem}fieldset{margin-top:1rem}pre{white-space:pre-wrap;background:#f3f3f3;padding:1rem;border-radius:6px}small{color:#555}</style>
 <h1>Tag firmware update</h1>
-<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in.</p>
+<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in. The official image is <a href="https://github.com/OpenEPaperLink/Tag_FW_nRF52811/blob/main/tag_fw/Newton_M3_Universal-ota.bin" target="_blank" rel="noopener">Newton_M3_Universal-ota.bin</a>.</p>
 <form id="update"><label for="mac">Target tag</label><select id="mac" name="mac" required>__OPTIONS__</select>
 <label for="firmware">Firmware file</label><input id="firmware" name="firmware" type="file" accept=".bin,application/octet-stream" required>
 <fieldset><label><input type="checkbox" required> I selected the matching nRF52811 <code>-ota.bin</code> application image, not a <code>-full-flash.bin</code> image.</label></fieldset>
