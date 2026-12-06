@@ -266,10 +266,22 @@ class SerialLink:
             raise ValueError("Invalid image data range")
         end = min(len(data), offset + length)
         chunks = []
-        for chunk_offset in range(offset, end, 240):
-            chunk = data[chunk_offset:chunk_offset + 240]
+        # DATA_CHUNK offsets are aligned to 240-byte intervals within each
+        # 4 KB block, not across the whole file. 4096 is not divisible by
+        # 240, so a single range(..., 240) over the complete file eventually
+        # creates a chunk that crosses a block boundary and is rejected by
+        # the radio with NAK INVALID_PARAM.
+        chunk_offset = offset
+        while chunk_offset < end:
+            block_end = min(
+                ((chunk_offset // 4096) + 1) * 4096,
+                end,
+            )
+            chunk_end = min(chunk_offset + 240, block_end)
+            chunk = data[chunk_offset:chunk_end]
             payload = struct.pack("<QII", data_version, chunk_offset, len(data)) + chunk
             chunks.append(payload)
+            chunk_offset = chunk_end
 
         async with self._request_lock:
             for index in range(0, len(chunks), 4):
