@@ -443,6 +443,19 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         struct.pack_into("<II", image, 0, 0x20005000, 0x00004001)
         return bytes(image)
 
+    async def test_multipart_parser_keeps_firmware_file_even_with_empty_filename(self):
+        payload = self.make_nrf52811_ota_image()
+        request = MultipartRequest([
+            MultipartPart("mac", "0102030405060708"),
+            MultipartPart("firmware", payload, ""),
+        ])
+
+        parsed = await self.server._request_data(request)
+
+        self.assertEqual(parsed["_files"]["firmware"], payload)
+        self.assertEqual(parsed["_file_sizes"]["firmware"], len(payload))
+        self.assertNotIn("_filenames", parsed)
+
     async def test_firmware_upload_queues_nrf52811_ota_data_type(self):
         mac = "0102030405060708"
         await self.server.publish_radio_event({
