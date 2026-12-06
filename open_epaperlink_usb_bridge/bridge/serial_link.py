@@ -87,6 +87,7 @@ class SerialLink:
                     self.radio_info["mac"], self.radio_info["firmware_version"],
                     self.radio_info["cache_kb"],
                 )
+                await self.on_event({"type": "connected", "radio": self.radio_info})
                 self._heartbeat_task = asyncio.create_task(
                     self._heartbeat(), name="oepl-heartbeat"
                 )
