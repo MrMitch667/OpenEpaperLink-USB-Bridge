@@ -253,12 +253,39 @@ class SerialLink:
         )
         await self.request(p.SET_PENDING, payload)
 
-    async def send_data(self, data_version: int, data: bytes) -> None:
-        """Transfer a prepared tag-format image in 240-byte protocol chunks."""
-        for offset in range(0, len(data), 240):
-            chunk = data[offset:offset + 240]
-            payload = struct.pack("<QII", data_version, offset, len(data)) + chunk
-            await self.request(p.DATA_CHUNK, payload)
+    async def send_data(self, data_version: int, data: bytes) -> bool:
+        """Preload a complete image, with up to four DATA_CHUNKs in flight."""
+        return await self.send_data_range(data_version, data, 0, len(data))
+
+    async def send_data_range(
+        self, data_version: int, data: bytes, offset: int, length: int
+    ) -> bool:
+        """Send a requested image range using the protocol's four-chunk window."""
+        if offset < 0 or length < 0 or offset > len(data):
+            raise ValueError("Invalid image data range")
+        end = min(len(data), offset + length)
+        chunks = []
+        for chunk_offset in range(offset, end, 240):
+            chunk = data[chunk_offset:chunk_offset + 240]
+            payload = struct.pack("<QII", data_version, chunk_offset, len(data)) + chunk
+            chunks.append(payload)
+
+        async with self._request_lock:
+            for index in range(0, len(chunks), 4):
+                window = chunks[index:index + 4]
+                results = await asyncio.gather(
+                    *(self._request_unlocked(p.DATA_CHUNK, payload) for payload in window),
+                    return_exceptions=True,
+                )
+                for result in results:
+                    if isinstance(result, RuntimeError) and "NAK 5" in str(result):
+                        # The radio could not cache this block. It will request
+                        # the missing block again and the bridge can serve it
+                        # from persistent storage through DATA_NEEDED.
+                        return False
+                    if isinstance(result, BaseException):
+                        raise result
+        return True
 
     async def set_config(
         self, channel: int = 0xFF, subghz_channel: int = 0xFF,
