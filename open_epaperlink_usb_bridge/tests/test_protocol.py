@@ -3,7 +3,7 @@ import unittest
 from bridge.protocol import (
     parse_capabilities,
     Frame, cobs_decode, cobs_encode, crc16_ccitt,
-    decode_frame, encode_frame,
+    decode_frame, encode_frame, decode_avail_data_req, decode_checkin,
 )
 
 
@@ -47,6 +47,46 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_frame(bytes(encoded))
 
+
+
+class CheckinDecodeTests(unittest.TestCase):
+    def test_decodes_full_tag_avail_data_request(self):
+        import struct
+
+        adr = struct.pack(
+            "<BBbbHBBBHBB8s",
+            0x5A, 180, -61, 23, 2970, 0x41, 0xFC, 0x03,
+            0x002B, 25, 0, bytes(range(8)),
+        )
+        decoded = decode_avail_data_req(adr)
+        self.assertEqual(decoded["last_packet_lqi"], 180)
+        self.assertEqual(decoded["last_packet_rssi"], -61)
+        self.assertEqual(decoded["temperature"], 23)
+        self.assertEqual(decoded["battery_mv"], 2970)
+        self.assertEqual(decoded["hw_type"], 0x41)
+        self.assertEqual(decoded["wakeup_reason"], 0xFC)
+        self.assertEqual(decoded["capabilities"], 0x03)
+        self.assertEqual(decoded["software_version"], 0x002B)
+        self.assertEqual(decoded["current_channel"], 25)
+        self.assertEqual(decoded["reserved"], "0001020304050607")
+
+    def test_checkin_includes_decoded_tag_data(self):
+        import struct
+
+        adr = struct.pack("<BBbbHBBBHBB8s", 0, 170, -55, 21, 3000, 0x41, 0, 3, 0x2B, 25, 0, bytes(8))
+        payload = struct.pack(
+            "<8sIbBBBHBQB21s",
+            bytes.fromhex("0102030405060708"), 1234, -70, 200, 0, 25,
+            0x4447, 0, 0, 0, adr,
+        )
+        decoded = decode_checkin(payload)
+        self.assertEqual(decoded["mac"], "0102030405060708")
+        self.assertEqual(decoded["tag_data"]["battery_mv"], 3000)
+        self.assertEqual(decoded["tag_data"]["hw_type"], 0x41)
+
+    def test_rejects_invalid_avail_data_request_length(self):
+        with self.assertRaises(ValueError):
+            decode_avail_data_req(bytes(20))
 
 if __name__ == "__main__":
     unittest.main()
