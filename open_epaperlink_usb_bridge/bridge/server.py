@@ -97,6 +97,7 @@ class APServer:
                     }
             except (TypeError, ValueError, KeyError):
                 _LOGGER.warning("Ignoring invalid pending image metadata for %s", mac)
+        self._restored_pending_images = set(self.pending_images)
         self.websockets: set[web.WebSocketResponse] = set()
         self.app = web.Application(client_max_size=16 * 1024 * 1024)
         self.app.add_routes([
@@ -241,6 +242,13 @@ class APServer:
 
     async def publish_radio_event(self, event: dict):
         event_type = event.get("type")
+        if event_type == "connected":
+            await self._apply_radio_config()
+            # A radio reset clears its pending table and cache. Requeue a
+            # pending image when that tag next checks in, rather than trying
+            # to refill the finite cache for every tag at once.
+            self._restored_pending_images = set(self.pending_images)
+            return
         if event_type == "checkin":
             mac = str(event["mac"]).replace(":", "").upper()
             now = int(time.time())
@@ -296,6 +304,9 @@ class APServer:
                 })
 
             self._save_tags()
+            if mac in self._restored_pending_images:
+                self._restored_pending_images.discard(mac)
+                asyncio.create_task(self._resend_pending_image(mac))
             await self._broadcast(json.dumps({"tags": [record]}))
             _LOGGER.info(
                 "Tag check-in: %s (kind=%s, RSSI=%s dBm, LQI=%s, hwType=0x%02X)",
@@ -330,6 +341,7 @@ class APServer:
             record = self.tags.get(mac)
             command = self.pending_commands.pop(mac, None)
             image = self.pending_images.pop(mac, None)
+            self._restored_pending_images.discard(mac)
             if record is not None:
                 record["pending"] = max(0, int(record.get("pending", 0)) - 1)
                 if event_type == "transfer_complete" and command == CMD_DO_DEEPSLEEP:
@@ -398,6 +410,7 @@ class APServer:
             await self.radio.cancel_pending(mac)
             self.pending_commands.pop(mac, None)
             self.pending_images.pop(mac, None)
+            self._restored_pending_images.discard(mac)
             record["pending"] = 0
             try:
                 mode_config = json.loads(record.get("modecfgjson") or "{}")
@@ -615,6 +628,55 @@ class APServer:
             converted.data_type, converted.data_version,
         )
         return web.Response(text="Ok, saved")
+
+    async def _apply_radio_config(self) -> None:
+        if not self.radio.connected.is_set():
+            return
+        channel = self._as_int(self.config.get("channel"), 25)
+        subghz = self._as_int(self.config.get("subghzchannel"), 255)
+        tx_power = self._as_int(self.config.get("tx_power"), 127)
+        flags = self._as_int(self.config.get("log"), 0) & 1
+        flags |= (self._as_int(self.config.get("lock"), 0) & 0x03) << 1
+        led = self._as_int(self.config.get("led"), 255)
+        try:
+            await self.radio.set_config(channel, subghz, tx_power, flags, led)
+            _LOGGER.info("Applied persisted H2 radio configuration")
+        except Exception:
+            _LOGGER.exception("Could not apply persisted H2 radio configuration")
+
+    async def _resend_pending_image(self, mac: str) -> None:
+        pending = self.pending_images.get(mac)
+        record = self.tags.get(mac)
+        if pending is None or record is None or not self.radio.connected.is_set():
+            return
+        data_version = pending["data_version"]
+        data = self.image_store.get(mac, data_version)
+        if data is None:
+            _LOGGER.error("Cannot restore pending image for %s: image file is missing", mac)
+            return
+        try:
+            mode_config = json.loads(record.get("modecfgjson") or "{}")
+        except (TypeError, ValueError):
+            mode_config = {}
+        preload_type = self._as_int(mode_config.get("preload_type"), 0)
+        preload_lut = self._as_int(mode_config.get("preload_lut"), 0) & 0x03
+        data_type_arg = (
+            ((preload_type & 0x1F) << 3) | 0x04 | preload_lut
+            if preload_type > 0 else self._as_int(record.get("lut"), 1) & 0x03
+        )
+        ttl_min = max(1, min(65535, self._as_int(mode_config.get("ttl"), 1)))
+        try:
+            await self.radio.set_pending(
+                mac, data_version, len(data), pending["data_type"],
+                data_type_arg, 0, ttl_min, True,
+            )
+            preloaded = await self.radio.send_data(data_version, data)
+            if not preloaded:
+                _LOGGER.warning("Restored pending image for %s will use on-demand blocks", mac)
+            else:
+                _LOGGER.info("Restored pending image for %s after radio reconnect", mac)
+        except Exception:
+            _LOGGER.exception("Could not restore pending image for %s", mac)
 
     async def _serve_requested_data(
         self, mac: str, data_version: int, offset: int, length: int
