@@ -456,6 +456,12 @@ class APServer:
             "md5_hex": record["hash"],
             "data_type": data_type,
         }
+        mode_config.update({
+            "data_version": data_version,
+            "md5": record["hash"],
+            "data_type": data_type,
+        })
+        record["modecfgjson"] = json.dumps(mode_config)
         record["pending"] = 1
         record["nextupdate"] = 0
         if not preloaded:
