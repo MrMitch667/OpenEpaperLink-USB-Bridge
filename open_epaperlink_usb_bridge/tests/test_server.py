@@ -392,5 +392,16 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(reloaded.tags[mac]["alias"], "Kitchen display")
 
+
+    async def test_get_db_can_lookup_one_tag_by_mac(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "alias": "test"}
+        response = await self.server.get_db(
+            SimpleNamespace(query={"mac": mac})
+        )
+        result = json.loads(response.text)
+        self.assertEqual(result["tags"], [{"mac": mac, "alias": "test"}])
+        self.assertEqual(result["continu"], 0)
+
 if __name__ == "__main__":
     unittest.main()
