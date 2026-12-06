@@ -11,6 +11,17 @@ from . import protocol as p
 
 _LOGGER = logging.getLogger(__name__)
 
+# Values from oepl-definitions.h in the OpenEPaperLink firmware.
+CMD_DO_REBOOT = 0
+CMD_DO_SCAN = 1
+CMD_DO_RESET_SETTINGS = 2
+CMD_DO_DEEPSLEEP = 3
+CMD_DO_LEDFLASH = 4
+DATATYPE_COMMAND_DATA = 0xAF
+
+DEFAULT_LED_PATTERN = bytes((0x81, 0x3C, 0x13, 10, 0xE4, 0x53, 10, 0x03, 0xA3, 10, 2, 0))
+LONG_LED_PATTERN = bytes((0x11, 0xE4, 0x33, 50, 0, 0, 0, 0, 0, 0, 60, 0))
+
 
 class APServer:
     def __init__(self, radio, host: str = "0.0.0.0", port: int = 8080):
@@ -27,6 +38,7 @@ class APServer:
             "log": 0,
         }
         self.tags: dict[str, dict] = {}
+        self.pending_commands: dict[str, int] = {}
         self.websockets: set[web.WebSocketResponse] = set()
         self.app = web.Application(client_max_size=16 * 1024 * 1024)
         self.app.add_routes([
@@ -229,6 +241,13 @@ class APServer:
         elif event_type in ("transfer_complete", "transfer_timeout"):
             mac = str(event.get("mac", "")).replace(":", "").upper()
             _LOGGER.info("Radio reported %s for %s", event_type, mac)
+            record = self.tags.get(mac)
+            command = self.pending_commands.pop(mac, None)
+            if record is not None:
+                record["pending"] = max(0, int(record.get("pending", 0)) - 1)
+                if event_type == "transfer_complete" and command == CMD_DO_DEEPSLEEP:
+                    record["nextcheckin"] = 3216153600
+                await self._broadcast(json.dumps({"tags": [record]}))
             if event_type == "transfer_complete":
                 await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer complete"}))
             else:
@@ -259,21 +278,67 @@ class APServer:
 
     async def tag_command(self, request):
         data = await self._request_data(request)
-        mac = str(data.get("mac", "")).replace(":", "").upper()
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
         command = str(data.get("cmd", ""))
-        if len(mac) != 16:
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
             raise web.HTTPBadRequest(text="Invalid tag MAC")
+        if mac not in self.tags:
+            raise web.HTTPNotFound(text="Tag not found")
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
+
+        record = self.tags[mac]
         if command == "clear":
-            if self.radio.connected.is_set():
-                await self.radio.cancel_pending(mac)
-            return web.json_response({"success": True})
-        raise web.HTTPNotImplemented(text=f"Tag command '{command}' is not implemented by the H2 USB protocol")
+            await self.radio.cancel_pending(mac)
+            self.pending_commands.pop(mac, None)
+            record["pending"] = 0
+        else:
+            commands = {
+                "reboot": (CMD_DO_REBOOT, None),
+                "scan": (CMD_DO_SCAN, None),
+                "reset": (CMD_DO_RESET_SETTINGS, None),
+                "deepsleep": (CMD_DO_DEEPSLEEP, None),
+                "ledflash": (CMD_DO_LEDFLASH, DEFAULT_LED_PATTERN),
+                "ledflash_long": (CMD_DO_LEDFLASH, LONG_LED_PATTERN),
+                "ledflash_stop": (CMD_DO_LEDFLASH, bytes(12)),
+            }
+            if command == "refresh":
+                raise web.HTTPNotImplemented(
+                    text="Refresh requires the AP's content queue; image storage and scheduling are not implemented yet"
+                )
+            if command not in commands:
+                raise web.HTTPNotImplemented(text=f"Tag command '{command}' is not supported")
+            command_id, payload = commands[command]
+            await self.radio.send_tag_command(mac, command_id, payload)
+            self.pending_commands[mac] = command_id
+            record["pending"] = int(record.get("pending", 0)) + 1
+            if command == "deepsleep":
+                record["nextcheckin"] = 3216153600
+
+        await self._broadcast(json.dumps({"tags": [record]}))
+        return web.json_response({"success": True})
 
     async def reboot(self, request):
         raise web.HTTPNotImplemented(text="The current H2 USB protocol has no radio reboot command")
 
     async def led_flash(self, request):
-        raise web.HTTPNotImplemented(text="Per-tag LED flash is not supported by the H2 USB protocol")
+        mac = str(request.query.get("mac", "")).replace(":", "").replace("-", "").upper()
+        pattern = str(request.query.get("pattern", "00" * 12))
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        if mac not in self.tags:
+            raise web.HTTPNotFound(text="Tag not found")
+        if len(pattern) != 24 or any(char not in "0123456789abcdefABCDEF" for char in pattern):
+            raise web.HTTPBadRequest(text="LED pattern must contain exactly 12 bytes (24 hex characters)")
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
+
+        await self.radio.send_tag_command(mac, CMD_DO_LEDFLASH, bytes.fromhex(pattern))
+        self.pending_commands[mac] = CMD_DO_LEDFLASH
+        record = self.tags[mac]
+        record["pending"] = int(record.get("pending", 0)) + 1
+        await self._broadcast(json.dumps({"tags": [record]}))
+        return web.Response(text="ok, request transmitted")
 
     async def image_upload(self, request):
         # Do not acknowledge an upload that cannot actually be displayed.
