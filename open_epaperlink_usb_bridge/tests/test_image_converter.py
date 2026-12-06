@@ -52,6 +52,26 @@ class ImageConverterTests(unittest.TestCase):
         self.assertEqual(decoded[6], 0x55)
         self.assertEqual(len(decoded), 7)
 
+
+    def test_burkes_and_ordered_dithering_produce_valid_payloads(self):
+        pixels = []
+        for y in range(8):
+            for x in range(16):
+                value = int((x + y) / 22 * 255)
+                pixels.append((value, value, value))
+        image_data = make_png(pixels, (16, 8))
+
+        for dither in (1, 2):
+            with self.subTest(dither=dither):
+                converted = convert_jpeg(
+                    image_data, hw_type=0x41, dither=dither
+                )
+                decoded = zlib.decompress(converted.data[4:])
+                self.assertEqual(decoded[0], 6)
+                self.assertEqual(int.from_bytes(decoded[1:3], "little"), 16)
+                self.assertEqual(int.from_bytes(decoded[3:5], "little"), 8)
+                self.assertIn(decoded[5], (1, 2))
+
     def test_unknown_hardware_type_is_rejected(self):
         with self.assertRaises(ValueError):
             convert_jpeg(make_png([(255, 255, 255)], (1, 1)), hw_type=0x99)
