@@ -596,10 +596,13 @@ class APServer:
     @staticmethod
     def validate_tag_firmware(data: bytes) -> None:
         """Validate an application-only nRF52811 image, not a full-flash image."""
-        if not isinstance(data, bytes) or not TAG_FW_MIN_SIZE <= len(data) <= TAG_FW_MAX_SIZE:
+        if not isinstance(data, bytes):
+            raise ValueError("Uploaded firmware payload is not binary data")
+        if not TAG_FW_MIN_SIZE <= len(data) <= TAG_FW_MAX_SIZE:
             raise ValueError(
-                f"Firmware must be an application-only nRF52811 OTA image between "
-                f"{TAG_FW_MIN_SIZE} and {TAG_FW_MAX_SIZE} bytes; do not use a full-flash image"
+                f"Received {len(data)} bytes; firmware must be an application-only "
+                f"nRF52811 OTA image between {TAG_FW_MIN_SIZE} and {TAG_FW_MAX_SIZE} "
+                "bytes. Check the selected file and do not use a full-flash image."
             )
         stack_pointer, reset_handler = struct.unpack_from("<II", data)
         if stack_pointer <= TAG_FW_RAM_START or stack_pointer > TAG_FW_RAM_END or stack_pointer & 0x03:
@@ -620,17 +623,20 @@ class APServer:
 <title>OpenEPaperLink tag firmware update</title>
 <style>body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}label{display:block;margin:1rem 0 .35rem}input,select,button{font:inherit;padding:.65rem;max-width:100%}button{cursor:pointer;margin-top:1rem}fieldset{margin-top:1rem}pre{white-space:pre-wrap;background:#f3f3f3;padding:1rem;border-radius:6px}small{color:#555}</style>
 <h1>Tag firmware update</h1>
-<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in. The official image is <a href="https://github.com/OpenEPaperLink/Tag_FW_nRF52811/blob/main/tag_fw/Newton_M3_Universal-ota.bin" target="_blank" rel="noopener">Newton_M3_Universal-ota.bin</a>.</p>
+<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in. Download the official <a href="https://raw.githubusercontent.com/OpenEPaperLink/Tag_FW_nRF52811/main/tag_fw/Newton_M3_Universal-ota.bin" target="_blank" rel="noopener">Newton_M3_Universal-ota.bin</a> (raw binary).</p>
 <form id="update"><label for="mac">Target tag</label><select id="mac" name="mac" required>__OPTIONS__</select>
 <label for="firmware">Firmware file</label><input id="firmware" name="firmware" type="file" accept=".bin,application/octet-stream" required>
+<small id="fileinfo">Select an OTA .bin file (expected size: 8,192–180,224 bytes).</small>
 <fieldset><label><input type="checkbox" required> I selected the matching nRF52811 <code>-ota.bin</code> application image, not a <code>-full-flash.bin</code> image.</label></fieldset>
-<button type="submit">Queue firmware update</button></form><pre id="result">Ready.</pre><h2>Update status</h2><pre id="status">Loading…</pre>
+<button id="submit" type="submit">Queue firmware update</button></form><pre id="result">Ready.</pre><h2>Update status</h2><pre id="status">Loading…</pre>
 <script>
-const form=document.querySelector('#update'),result=document.querySelector('#result'),status=document.querySelector('#status');
+const form=document.querySelector('#update'),file=document.querySelector('#firmware'),fileinfo=document.querySelector('#fileinfo'),submit=document.querySelector('#submit'),result=document.querySelector('#result'),status=document.querySelector('#status');
+const minSize=8192,maxSize=180224;
+function describeFile(){const f=file.files&&file.files[0];if(!f){fileinfo.textContent='Select an OTA .bin file (expected size: 8,192–180,224 bytes).';return}fileinfo.textContent=f.name+' — '+f.size.toLocaleString()+' bytes'+(f.size<minSize||f.size>maxSize?' — INVALID SIZE':' — size OK');}
+file.addEventListener('change',describeFile);
 async function refresh(){try{const r=await fetch('/firmware/status');status.textContent=JSON.stringify(await r.json(),null,2)}catch(e){status.textContent=String(e)}}
-form.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(form);fd.append('confirm','yes');result.textContent='Uploading and queueing…';try{const r=await fetch('/firmware/update',{method:'POST',body:fd});const t=await r.text();result.textContent=t;if(!r.ok)throw new Error(t);form.reset();await refresh()}catch(err){result.textContent='Update was not queued: '+err}});
-refresh();setInterval(refresh,5000);
-</script></html>""".replace("__OPTIONS__", "".join(options))
+form.addEventListener('submit',async e=>{e.preventDefault();const f=file.files&&file.files[0];if(!f){result.textContent='Select a firmware file first.';return}if(f.size<minSize||f.size>maxSize){result.textContent='File size is '+f.size+' bytes; expected '+minSize+'–'+maxSize+' bytes. No upload was sent.';return}const fd=new FormData(form);fd.append('confirm','yes');submit.disabled=true;result.textContent='Uploading '+f.name+' ('+f.size+' bytes)…';try{const r=await fetch('/firmware/update',{method:'POST',body:fd});const t=await r.text();result.textContent='HTTP '+r.status+': '+t;if(!r.ok)return;form.reset();describeFile();await refresh()}catch(err){result.textContent='Upload failed: '+err}finally{submit.disabled=false}});
+refresh();setInterval(refresh,5000);</html>""".replace("__OPTIONS__", "".join(options))
         return web.Response(text=page, content_type="text/html")
 
     async def firmware_status(self, request):
@@ -645,9 +651,26 @@ refresh();setInterval(refresh,5000);
         data = await self._request_data(request)
         files = data.pop("_files", {})
         filenames = data.pop("_filenames", {})
-        firmware = files.get("firmware") or files.get("file")
-        if not firmware:
-            raise web.HTTPBadRequest(text="Select a firmware .bin file")
+        file_sizes = data.pop("_file_sizes", {})
+        firmware = files.get("firmware")
+        firmware_field = "firmware"
+        if firmware is None:
+            firmware = files.get("file")
+            firmware_field = "file"
+        if firmware is None:
+            _LOGGER.warning(
+                "Firmware upload contained no firmware file (fields=%s, file_fields=%s)",
+                sorted(data.keys()), sorted(files.keys()),
+            )
+            raise web.HTTPBadRequest(
+                text="No firmware file was received. Select the .bin file again and retry."
+            )
+        received_size = len(firmware)
+        filename = str(filenames.get(firmware_field) or "unnamed firmware file")[:128]
+        _LOGGER.info(
+            "Received firmware upload: field=%s filename=%r size=%d bytes content_type=%s",
+            firmware_field, filename, received_size, request.content_type,
+        )
         if str(data.get("confirm", "")).lower() not in ("yes", "true", "1", "on"):
             raise web.HTTPBadRequest(text="Explicit firmware compatibility confirmation is required")
         mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
@@ -665,7 +688,7 @@ refresh();setInterval(refresh,5000);
 
         digest = hashlib.md5(firmware).digest()
         data_version = int.from_bytes(digest[:8], "little")
-        filename = str(filenames.get("firmware") or filenames.get("file") or "uploaded-nrf52811-ota.bin")[:128]
+        filename = str(filenames.get(firmware_field) or "uploaded-nrf52811-ota.bin")[:128]
         self.image_store.save(mac, data_version, firmware)
         try:
             await self.radio.set_pending(mac, data_version, len(firmware), DATATYPE_FW_UPDATE, 0, 0, 10, True)
@@ -929,14 +952,25 @@ refresh();setInterval(refresh,5000);
             reader = await request.multipart()
             data = {}
             files = {}
+            filenames = {}
+            file_sizes = {}
             async for part in reader:
-                if part.filename:
-                    files[part.name] = await part.read(decode=False)
-                    data.setdefault("_filenames", {})[part.name] = part.filename
+                # A browser may submit a file part with an empty filename. Treat
+                # the known upload fields as files regardless of filename truthiness.
+                is_file = part.filename is not None or part.name in ("firmware", "file", "image")
+                if is_file:
+                    payload = await part.read(decode=False)
+                    files[part.name] = payload
+                    file_sizes[part.name] = len(payload)
+                    if part.filename:
+                        filenames[part.name] = part.filename
                 else:
                     data[part.name] = await part.text()
             if files:
                 data["_files"] = files
+                data["_file_sizes"] = file_sizes
+            if filenames:
+                data["_filenames"] = filenames
             return data
         return {}
 
