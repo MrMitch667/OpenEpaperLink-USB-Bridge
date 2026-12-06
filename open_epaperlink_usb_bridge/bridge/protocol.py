@@ -171,6 +171,36 @@ def decode_status(payload: bytes) -> dict:
     return dict(zip(keys, values, strict=True))
 
 
+def decode_avail_data_req(payload: bytes) -> dict:
+    """Decode the 21-byte tag AvailDataReq carried in a full CHECKIN.
+
+    The radio envelope also contains receiver-side RSSI/LQI. These fields are
+    the tag's own reported status and are what the standard AP stores in its
+    tag database. Short check-ins carry an all-zero ADR.
+    """
+    if len(payload) != 21:
+        raise FrameError(f"AvailDataReq must be 21 bytes, got {len(payload)}")
+    (
+        checksum, last_packet_lqi, last_packet_rssi, temperature, battery_mv,
+        hw_type, wakeup_reason, capabilities, software_version, current_channel,
+        custom_mode, reserved,
+    ) = struct.unpack("<BBbbHBBBHBB8s", payload)
+    return {
+        "checksum": checksum,
+        "last_packet_lqi": last_packet_lqi,
+        "last_packet_rssi": last_packet_rssi,
+        "temperature": temperature,
+        "battery_mv": battery_mv,
+        "hw_type": hw_type,
+        "wakeup_reason": wakeup_reason,
+        "capabilities": capabilities,
+        "software_version": software_version,
+        "current_channel": current_channel,
+        "custom_mode": custom_mode,
+        "reserved": reserved.hex(),
+    }
+
+
 def decode_checkin(payload: bytes) -> dict:
     if len(payload) != 49:
         raise FrameError(f"CHECKIN must be 49 bytes, got {len(payload)}")
@@ -189,6 +219,7 @@ def decode_checkin(payload: bytes) -> dict:
         "answered_version": answered_ver,
         "answered_type": answered_type,
         "adr": adr.hex(),
+        "tag_data": decode_avail_data_req(adr),
     }
 
 
