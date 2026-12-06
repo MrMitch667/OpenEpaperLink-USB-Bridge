@@ -273,6 +273,8 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
             MultipartPart("lut", "2"),
             MultipartPart("ttl", "5"),
             MultipartPart("contentmode", "24"),
+            MultipartPart("preloadtype", "3"),
+            MultipartPart("preloadlut", "2"),
             MultipartPart("image", buffer.getvalue(), "test.png"),
         ])
 
@@ -283,7 +285,7 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         pending = self.server.radio.pending[0]
         self.assertEqual(pending[0], "0102030405060708")
         self.assertEqual(pending[3], 0x30)
-        self.assertEqual(pending[4], 2)
+        self.assertEqual(pending[4], 0x1E)  # preload flag, special type 3, LUT 2
         self.assertEqual(pending[5], 0)
         self.assertEqual(pending[6], 5)
         self.assertTrue(pending[7])
