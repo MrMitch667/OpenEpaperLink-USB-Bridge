@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current release: 0.1.0 — early development. This is a working protocol/API foundation, not yet a complete AP replacement.</sub>
+<sub>Current release: 0.2.0 — early development. Tag discovery, image delivery for supported hardware, and common tag commands are implemented; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -28,23 +28,30 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - ASCII radio negotiation (`RDY?`, `NFO?`, `FRM1`) and switch to protocol-v2 framing.
 - COBS framing and CRC-16/CCITT-FALSE validation.
 - Protocol-v2 HELLO, heartbeat, ACK/NAK handling and retransmission.
-- Decoding of STATUS, CHECKIN, DATA_NEEDED, BLOCK_SERVED, transfer and tag-return events.
-- AP-facing HTTP endpoints: `/`, `/sysinfo`, `/get_ap_config`, `/get_db`, `/save_apcfg`, `/tag_cmd`.
-- AP-facing WebSocket endpoint `/ws`, including periodic system status and tag check-in updates.
-- H2 channel/power/LED configuration message support and cancel-pending support.
-- Host-side helpers for SET_PENDING and DATA_CHUNK transfer of already-prepared tag-format data.
+- Decoding of STATUS, full and short CHECKIN, DATA_NEEDED, BLOCK_SERVED, transfer and tag-return events.
+- Tag database fields populated from the tag's 21-byte `AvailDataReq`, including hardware type, firmware version, battery, temperature, signal quality, channel and wake-up reason.
+- AP-compatible tag database pagination (`/get_db?pos=...`) and persistent tag inventory.
+- AP-facing HTTP endpoints: `/`, `/sysinfo`, `/get_ap_config`, `/get_db`, `/save_apcfg`, `/save_cfg`, `/tag_cmd`, `/led_flash`, and `/imgupload`.
+- AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
+- H2 channel/power/LED configuration and cancel-pending support.
+- Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
+- Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
+- Four-chunk DATA_CHUNK window and on-demand DATA_NEEDED block serving.
+- Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
+- Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
 ## Important limitations in 0.1.0
 
-This release is **not yet feature-complete** and should be treated as an integration-development build:
+This release is still an integration-development build:
 
-- **Image uploads are not implemented.** `POST /imgupload` deliberately returns HTTP 501. The bridge does not yet convert the integration's uploaded JPEG into the binary image format expected by tags, schedule the pending update, or serve DATA_NEEDED blocks. It will not report a false successful upload.
-- The current H2 CHECKIN message does not contain the full AP tag database record. The bridge can expose the MAC and signal information from a check-in, but battery, hardware type, dimensions, tag configuration and other metadata remain unknown until the firmware protocol provides them or a compatible metadata source is implemented.
-- Reboot, per-tag LED flash and most AP tag commands are not implemented by the current H2 USB protocol and return HTTP 501.
-- Full compatibility with all entities and services in the existing integration has not been demonstrated.
-- Physical USB/H2 and Home Assistant end-to-end testing has not yet been completed.
+- Image conversion currently supports only `hwType 0x41` (Solum M3 5.85-inch BWR) and `hwType 0x42` (Solum M3 5.85-inch BW). Other hardware types return HTTP 501 rather than receiving a potentially incompatible image.
+- The H2 CHECKIN provides the core tag metadata, but not every field maintained by a full AP (for example, complete display configuration, all hardware capabilities, and the AP's full content-manager state).
+- `/reboot` for the AP is not implemented because protocol v2 currently has no H2 radio reset command. Tag reboot is supported separately through `/tag_cmd`.
+- AP configuration keys are persisted and exposed to the integration. Only settings supported by the H2 radio (channel, transmit power, lock and LED brightness) are applied to the radio; Wi-Fi, TFT, sub-GHz and other S3/C6-specific options have no effect.
+- Full compatibility with every entity and service in the existing integration has not been demonstrated.
+- Automated conversion, protocol, server and container-build tests pass, but physical image delivery and refresh still need to be verified on real tags.
 
-The API intentionally implements only behavior that can be represented by the current firmware protocol. Unsupported operations return an explicit error instead of silently succeeding.
+Unsupported operations return an explicit HTTP error instead of silently reporting success.
 
 ## Architecture
 
