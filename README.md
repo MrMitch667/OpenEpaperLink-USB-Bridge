@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current release: 0.2.0 — early development. Tag discovery, image delivery for supported hardware, and common tag commands are implemented; this is not yet a complete AP replacement.</sub>
+<sub>Current release: 0.2.1 — early development. Tag discovery, image delivery for supported hardware, and common tag commands are implemented; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -38,9 +38,10 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
 - Four-chunk DATA_CHUNK window and on-demand DATA_NEEDED block serving.
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
+- Reapply saved H2 radio settings after USB reconnects and restore interrupted pending image transfers when the tag checks in again.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
-## Important limitations in 0.2.0
+## Important limitations in 0.2.1
 
 This release is still an integration-development build:
 
