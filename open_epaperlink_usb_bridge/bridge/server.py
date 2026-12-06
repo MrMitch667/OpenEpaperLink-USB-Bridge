@@ -636,7 +636,9 @@ function describeFile(){const f=file.files&&file.files[0];if(!f){fileinfo.textCo
 file.addEventListener('change',describeFile);
 async function refresh(){try{const r=await fetch('/firmware/status');status.textContent=JSON.stringify(await r.json(),null,2)}catch(e){status.textContent=String(e)}}
 form.addEventListener('submit',async e=>{e.preventDefault();const f=file.files&&file.files[0];if(!f){result.textContent='Select a firmware file first.';return}if(f.size<minSize||f.size>maxSize){result.textContent='File size is '+f.size+' bytes; expected '+minSize+'–'+maxSize+' bytes. No upload was sent.';return}const fd=new FormData(form);fd.append('confirm','yes');submit.disabled=true;result.textContent='Uploading '+f.name+' ('+f.size+' bytes)…';try{const r=await fetch('/firmware/update',{method:'POST',body:fd});const t=await r.text();result.textContent='HTTP '+r.status+': '+t;if(!r.ok)return;form.reset();describeFile();await refresh()}catch(err){result.textContent='Upload failed: '+err}finally{submit.disabled=false}});
-refresh();setInterval(refresh,5000);</html>""".replace("__OPTIONS__", "".join(options))
+refresh();setInterval(refresh,5000);
+</script>
+</html>""".replace("__OPTIONS__", "".join(options))
         return web.Response(text=page, content_type="text/html")
 
     async def firmware_status(self, request):
