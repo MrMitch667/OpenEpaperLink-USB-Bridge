@@ -515,5 +515,29 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.firmware_updates[mac]["status"], "completed")
         self.assertEqual(self.server.firmware_updates[mac]["reported_version"], 0x002E)
 
+
+    async def test_firmware_update_reports_return_with_same_version(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 0, "ver": 0x002D}
+        request = MultipartRequest([
+            MultipartPart("mac", mac),
+            MultipartPart("confirm", "yes"),
+            MultipartPart("firmware", self.make_nrf52811_ota_image(), "firmware.bin"),
+        ])
+        await self.server.firmware_upload(request)
+        await self.server.publish_radio_event({"type": "transfer_complete", "mac": mac})
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": mac, "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002D,
+            },
+        })
+        job = self.server.firmware_updates[mac]
+        self.assertEqual(job["status"], "returned_same_version")
+        self.assertEqual(job["reported_version"], 0x002D)
+
 if __name__ == "__main__":
     unittest.main()
