@@ -649,7 +649,7 @@ refresh();setInterval(refresh,5000);
 
         digest = hashlib.md5(firmware).digest()
         data_version = int.from_bytes(digest[:8], "little")
-        filename = "uploaded-nrf52811-ota.bin"
+        filename = str(filenames.get("firmware") or filenames.get("file") or "uploaded-nrf52811-ota.bin")[:128]
         self.image_store.save(mac, data_version, firmware)
         try:
             await self.radio.set_pending(mac, data_version, len(firmware), DATATYPE_FW_UPDATE, 0, 0, 10, True)
