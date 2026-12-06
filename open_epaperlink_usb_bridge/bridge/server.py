@@ -628,6 +628,7 @@ refresh();setInterval(refresh,5000);
             raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
         data = await self._request_data(request)
         files = data.pop("_files", {})
+        filenames = data.pop("_filenames", {})
         firmware = files.get("firmware") or files.get("file")
         if not firmware:
             raise web.HTTPBadRequest(text="Select a firmware .bin file")
@@ -915,6 +916,7 @@ refresh();setInterval(refresh,5000);
             async for part in reader:
                 if part.filename:
                     files[part.name] = await part.read(decode=False)
+                    data.setdefault("_filenames", {})[part.name] = part.filename
                 else:
                     data[part.name] = await part.text()
             if files:
