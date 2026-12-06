@@ -21,6 +21,10 @@ class FakeRadio:
         self.pending = []
         self.sent_data = []
         self.data_ranges = []
+        self.configs = []
+
+    async def set_config(self, *args):
+        self.configs.append(args)
 
     async def send_tag_command(self, mac, command, payload=None):
         self.commands.append((mac, command, payload))
@@ -303,6 +307,28 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
             self.server.radio.data_ranges,
             [(version, 0, len(image_data))],
         )
+
+
+    async def test_ap_config_is_persisted_and_radio_settings_are_applied(self):
+        response = await self.server.save_ap_config(FormRequest({
+            "channel": "20",
+            "led": "100",
+            "lock": "1",
+            "alias": "Test H2 AP",
+        }))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.server.radio.configs, [(20, 255, 127, 2, 100)])
+
+        reloaded = APServer(
+            FakeRadio(), image_store=ImageStore(self.temp_dir.name)
+        )
+        self.assertEqual(reloaded.config["channel"], "20")
+        self.assertEqual(reloaded.config["alias"], "Test H2 AP")
+        config_response = await reloaded.get_ap_config(None)
+        config = json.loads(config_response.text)
+        self.assertEqual(config["H2"], "1")
+        self.assertEqual(config["C6"], "0")
+        self.assertEqual(config["apstate"], "1")
 
 if __name__ == "__main__":
     unittest.main()
