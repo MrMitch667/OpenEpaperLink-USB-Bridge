@@ -435,5 +435,83 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.radio.pending[-1][4], 2)
         self.assertEqual(self.server.radio.sent_data[-1], (version, image_data))
 
+
+    @staticmethod
+    def make_nrf52811_ota_image():
+        import struct
+        image = bytearray([0xFF] * 8192)
+        struct.pack_into("<II", image, 0, 0x20005000, 0x00004001)
+        return bytes(image)
+
+    async def test_firmware_upload_queues_nrf52811_ota_data_type(self):
+        mac = "0102030405060708"
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": mac, "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002D,
+            },
+        })
+        firmware = self.make_nrf52811_ota_image()
+        request = MultipartRequest([
+            MultipartPart("mac", mac),
+            MultipartPart("confirm", "yes"),
+            MultipartPart("firmware", firmware, "Newton_M3_Universal-ota.bin"),
+        ])
+
+        response = await self.server.firmware_upload(request)
+
+        self.assertEqual(response.status, 202)
+        self.assertEqual(self.server.radio.pending[-1], (
+            mac, int.from_bytes(hashlib.md5(firmware).digest()[:8], "little"),
+            len(firmware), 0x03, 0, 0, 10, True,
+        ))
+        self.assertEqual(self.server.radio.sent_data[-1][1], firmware)
+        self.assertEqual(self.server.firmware_updates[mac]["status"], "queued")
+        self.assertEqual(self.server.tags[mac]["pending"], 1)
+
+    async def test_firmware_upload_rejects_full_flash_or_invalid_vectors(self):
+        image = bytearray(self.make_nrf52811_ota_image())
+        image[4:8] = (0x00001001).to_bytes(4, "little")
+        with self.assertRaisesRegex(ValueError, "reset vector"):
+            self.server.validate_tag_firmware(bytes(image))
+
+    async def test_firmware_upload_requires_confirmation(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 0, "ver": 0x002D}
+        request = MultipartRequest([
+            MultipartPart("mac", mac),
+            MultipartPart("firmware", self.make_nrf52811_ota_image(), "firmware.bin"),
+        ])
+        with self.assertRaisesRegex(Exception, "Explicit firmware compatibility confirmation"):
+            await self.server.firmware_upload(request)
+
+    async def test_firmware_update_completes_after_new_version_checks_in(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 0, "ver": 0x002D}
+        request = MultipartRequest([
+            MultipartPart("mac", mac),
+            MultipartPart("confirm", "yes"),
+            MultipartPart("firmware", self.make_nrf52811_ota_image(), "firmware.bin"),
+        ])
+        await self.server.firmware_upload(request)
+        await self.server.publish_radio_event({"type": "transfer_complete", "mac": mac})
+        self.assertEqual(self.server.firmware_updates[mac]["status"], "transferred")
+        self.assertEqual(self.server.tags[mac]["pending"], 0)
+
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": mac, "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002E,
+            },
+        })
+        self.assertEqual(self.server.firmware_updates[mac]["status"], "completed")
+        self.assertEqual(self.server.firmware_updates[mac]["reported_version"], 0x002E)
+
 if __name__ == "__main__":
     unittest.main()
