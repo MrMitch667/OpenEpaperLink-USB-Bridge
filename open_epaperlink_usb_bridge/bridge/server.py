@@ -653,6 +653,10 @@ class APServer:
         data = self.image_store.get(mac, data_version)
         if data is None:
             _LOGGER.error("Cannot restore pending image for %s: image file is missing", mac)
+            self.pending_images.pop(mac, None)
+            record["pending"] = 0
+            self._save_tags()
+            await self._broadcast(json.dumps({"tags": [record]}))
             return
         try:
             mode_config = json.loads(record.get("modecfgjson") or "{}")
@@ -676,6 +680,7 @@ class APServer:
             else:
                 _LOGGER.info("Restored pending image for %s after radio reconnect", mac)
         except Exception:
+            self._restored_pending_images.add(mac)
             _LOGGER.exception("Could not restore pending image for %s", mac)
 
     async def _serve_requested_data(
