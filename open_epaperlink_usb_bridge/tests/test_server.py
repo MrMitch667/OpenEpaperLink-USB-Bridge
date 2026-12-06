@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import tempfile
@@ -329,6 +330,60 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config["H2"], "1")
         self.assertEqual(config["C6"], "0")
         self.assertEqual(config["apstate"], "1")
+
+
+    async def test_refresh_requeues_last_delivered_image(self):
+        mac = "0102030405060708"
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": mac, "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
+        })
+        image_data = b"previously-delivered-tag-image"
+        digest = hashlib.md5(image_data).digest()
+        version = int.from_bytes(digest[:8], "little")
+        self.server.image_store.save(mac, version, image_data)
+        record = self.server.tags[mac]
+        record.update({
+            "hash": digest.hex(),
+            "imgtype": 0x30,
+            "lut": 2,
+            "modecfgjson": json.dumps({"ttl": 5}),
+        })
+
+        response = await self.server.tag_command(
+            FormRequest({"mac": mac, "cmd": "refresh"})
+        )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.server.radio.pending[-1][1], version)
+        self.assertEqual(self.server.radio.pending[-1][3:7], (0x30, 2, 0, 5))
+        self.assertEqual(self.server.radio.sent_data[-1], (version, image_data))
+
+    async def test_tag_alias_is_persisted_by_save_cfg(self):
+        mac = "0102030405060708"
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": mac, "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
+        })
+        response = await self.server.save_tag_config(
+            FormRequest({"mac": mac, "alias": "Kitchen display"})
+        )
+        self.assertEqual(response.status, 200)
+
+        reloaded = APServer(
+            FakeRadio(), image_store=ImageStore(self.temp_dir.name)
+        )
+        self.assertEqual(reloaded.tags[mac]["alias"], "Kitchen display")
 
 if __name__ == "__main__":
     unittest.main()
