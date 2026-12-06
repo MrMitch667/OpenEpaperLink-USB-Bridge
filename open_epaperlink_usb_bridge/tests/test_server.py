@@ -485,8 +485,10 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
             MultipartPart("mac", mac),
             MultipartPart("firmware", self.make_nrf52811_ota_image(), "firmware.bin"),
         ])
-        with self.assertRaisesRegex(Exception, "Explicit firmware compatibility confirmation"):
+        with self.assertRaises(Exception) as context:
             await self.server.firmware_upload(request)
+        self.assertEqual(context.exception.status, 400)
+        self.assertIn("Explicit firmware compatibility confirmation", context.exception.text)
 
     async def test_firmware_update_completes_after_new_version_checks_in(self):
         mac = "0102030405060708"
