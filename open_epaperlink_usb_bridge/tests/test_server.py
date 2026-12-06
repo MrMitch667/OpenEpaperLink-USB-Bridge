@@ -485,6 +485,10 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.firmware_updates[mac]["status"], "queued")
         self.assertEqual(self.server.tags[mac]["pending"], 1)
 
+    async def test_firmware_validator_accepts_bytearray_payload(self):
+        image = bytearray(self.make_nrf52811_ota_image())
+        self.server.validate_tag_firmware(image)
+
     async def test_firmware_upload_rejects_full_flash_or_invalid_vectors(self):
         image = bytearray(self.make_nrf52811_ota_image())
         image[4:8] = (0x00001001).to_bytes(4, "little")
