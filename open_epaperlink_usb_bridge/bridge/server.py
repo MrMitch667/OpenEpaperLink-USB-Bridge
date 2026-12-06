@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 from aiohttp import web, WSMsgType
 
 from . import protocol as p
@@ -39,7 +40,7 @@ class APServer:
         self.started = time.time()
         self.data_dir = (
             image_store.directory.parent if image_store is not None
-            else __import__("pathlib").Path(os.environ.get("OEPL_DATA_DIR", "/data"))
+            else Path(os.environ.get("OEPL_DATA_DIR", "/data"))
         )
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = self.data_dir / "ap_config.json"
