@@ -403,5 +403,37 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["tags"], [{"mac": mac, "alias": "test"}])
         self.assertEqual(result["continu"], 0)
 
+
+    async def test_radio_reconnect_applies_config_and_marks_pending_images(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 1}
+        self.server.pending_images[mac] = {
+            "data_version": 123, "md5_hex": "00" * 16, "data_type": 0x30,
+        }
+
+        await self.server.publish_radio_event({"type": "connected"})
+
+        self.assertEqual(self.server.radio.configs[-1], (25, 255, 127, 0, 255))
+        self.assertIn(mac, self.server._restored_pending_images)
+
+    async def test_restores_pending_image_from_store(self):
+        mac = "0102030405060708"
+        image_data = b"pending-image-data"
+        version = 0x12345678
+        self.server.tags[mac] = {
+            "mac": mac, "pending": 1, "lut": 2,
+            "modecfgjson": json.dumps({"ttl": 4}),
+        }
+        self.server.pending_images[mac] = {
+            "data_version": version, "md5_hex": "00" * 16, "data_type": 0x30,
+        }
+        self.server.image_store.save(mac, version, image_data)
+
+        await self.server._resend_pending_image(mac)
+
+        self.assertEqual(self.server.radio.pending[-1][1], version)
+        self.assertEqual(self.server.radio.pending[-1][4], 2)
+        self.assertEqual(self.server.radio.sent_data[-1], (version, image_data))
+
 if __name__ == "__main__":
     unittest.main()
