@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current development version: 0.2.5 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.6 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -37,7 +37,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
 - Individual nRF52811 Newton M3 OTA firmware updates through `http://<HA-host>:8080/firmware`, including browser-side file-size checks, raw-binary download link, multipart upload diagnostics, application-vector validation, per-tag queueing, persistent transfer storage, reconnect recovery and version-based completion reporting.
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
-- Four-chunk DATA_CHUNK window and on-demand DATA_NEEDED block serving.
+- Four-chunk DATA_CHUNK window, 240-byte chunk alignment restarted at every 4 KB block boundary, and on-demand DATA_NEEDED block serving.
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
 - Reapply saved H2 radio settings after USB reconnects and restore interrupted pending image transfers when the tag checks in again.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
