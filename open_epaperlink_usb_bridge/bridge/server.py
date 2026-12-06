@@ -439,7 +439,12 @@ class APServer:
             mode_config = {}
         ttl_min = max(1, self._as_int(mode_config.get("ttl"), 1))
         data_type = self._as_int(record.get("imgtype"), 0x30)
-        data_type_arg = self._as_int(record.get("lut"), 1) & 0x03
+        preload_type = self._as_int(mode_config.get("preload_type"), 0)
+        preload_lut = self._as_int(mode_config.get("preload_lut"), 0) & 0x03
+        data_type_arg = (
+            ((preload_type & 0x1F) << 3) | 0x04 | preload_lut
+            if preload_type > 0 else self._as_int(record.get("lut"), 1) & 0x03
+        )
         await self.radio.set_pending(
             mac, data_version, len(image_data), data_type, data_type_arg, 0, ttl_min, True
         )
@@ -527,8 +532,14 @@ class APServer:
         rotate = self._as_int(data.get("rotate"), record.get("rotate", 0))
         invert = self._as_int(data.get("invert"), record.get("invert", 0))
         lut = self._as_int(data.get("lut"), record.get("lut", 1)) & 0x03
-        ttl_min = max(1, self._as_int(data.get("ttl"), 1))
+        ttl_min = max(1, min(65535, self._as_int(data.get("ttl"), 1)))
         content_mode = self._as_int(data.get("contentmode"), 24)
+        preload_type = max(0, min(31, self._as_int(data.get("preloadtype"), 0)))
+        preload_lut = self._as_int(data.get("preloadlut"), 0) & 0x03
+        data_type_arg = (
+            ((preload_type & 0x1F) << 3) | 0x04 | preload_lut
+            if preload_type > 0 else lut
+        )
 
         try:
             converted = convert_jpeg(
@@ -543,7 +554,7 @@ class APServer:
         try:
             await self.radio.set_pending(
                 mac, converted.data_version, len(converted.data),
-                converted.data_type, lut, 0, ttl_min, True,
+                converted.data_type, data_type_arg, 0, ttl_min, True,
             )
             preloaded = await self.radio.send_data(
                 converted.data_version, converted.data
@@ -575,6 +586,7 @@ class APServer:
             "imgtype": converted.data_type,
             "modecfgjson": json.dumps({
                 "dither": dither, "ttl": ttl_min,
+                "preload_type": preload_type, "preload_lut": preload_lut,
                 "data_version": converted.data_version,
                 "md5": converted.md5_hex,
                 "data_type": converted.data_type,
