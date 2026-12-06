@@ -267,6 +267,22 @@ class SerialLink:
         payload = struct.pack("<BBbBB", channel, subghz_channel, tx_power_dbm, flags, led_brightness)
         await self.request(p.SET_CONFIG, payload)
 
+    async def send_tag_command(self, mac: str, command: int, payload: bytes | None = None) -> None:
+        """Queue a standard OEPL tag command through the radio's pending table.
+
+        The AP's command-data format stores the first eight payload bytes in
+        AvailDataInfo.dataVer and the next four in dataSize. Current tag
+        commands use either no payload or a 12-byte LED pattern.
+        """
+        data = payload or b""
+        if len(data) not in (0, 12):
+            raise ValueError("Tag command payload must be empty or exactly 12 bytes")
+        data_version = int.from_bytes(data[:8], "little") if data else 0
+        data_size = int.from_bytes(data[8:12], "little") if data else 0
+        await self.set_pending(
+            mac, data_version, data_size, 0xAF, command, 0, 10, False
+        )
+
     async def cancel_pending(self, mac: str) -> None:
         await self.request(p.CANCEL_PENDING, bytes.fromhex(mac.replace(":", "")))
 
