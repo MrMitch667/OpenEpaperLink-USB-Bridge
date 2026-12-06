@@ -1,8 +1,13 @@
 import asyncio
+import io
 import json
+import tempfile
 import unittest
 from types import SimpleNamespace
 
+from PIL import Image
+
+from bridge.image_store import ImageStore
 from bridge.server import APServer
 
 
@@ -13,12 +18,26 @@ class FakeRadio:
         self.status = {}
         self.commands = []
         self.cancelled = []
+        self.pending = []
+        self.sent_data = []
+        self.data_ranges = []
 
     async def send_tag_command(self, mac, command, payload=None):
         self.commands.append((mac, command, payload))
 
     async def cancel_pending(self, mac):
         self.cancelled.append(mac)
+
+    async def set_pending(self, *args):
+        self.pending.append(args)
+
+    async def send_data(self, data_version, data):
+        self.sent_data.append((data_version, data))
+        return True
+
+    async def send_data_range(self, data_version, data, offset, length):
+        self.data_ranges.append((data_version, offset, length))
+        return True
 
 
 class FormRequest:
@@ -31,9 +50,51 @@ class FormRequest:
         return self.values
 
 
+class MultipartPart:
+    def __init__(self, name, value=None, filename=None):
+        self.name = name
+        self.value = value
+        self.filename = filename
+
+    async def read(self, decode=False):
+        return self.value
+
+    async def text(self):
+        return self.value
+
+
+class MultipartReader:
+    def __init__(self, parts):
+        self.parts = parts
+
+    def __aiter__(self):
+        self._iterator = iter(self.parts)
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iterator)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
+class MultipartRequest:
+    content_type = "multipart/form-data"
+
+    def __init__(self, parts):
+        self.parts = parts
+
+    async def multipart(self):
+        return MultipartReader(self.parts)
+
+
 class APServerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = APServer(FakeRadio())
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.server = APServer(
+            FakeRadio(), image_store=ImageStore(self.temp_dir.name)
+        )
+        self.addCleanup(self.temp_dir.cleanup)
 
     async def test_full_checkin_populates_stock_ap_tag_fields(self):
         event = {
@@ -181,6 +242,66 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.server.radio.commands[-1],
             ("0102030405060708", 4, bytes.fromhex(pattern)),
+        )
+
+
+    async def test_image_upload_converts_and_queues_tag_data(self):
+        image = Image.new("RGB", (8, 1))
+        image.putdata([
+            (255, 255, 255), (0, 0, 0), (255, 0, 0), (255, 255, 255),
+            (255, 255, 255), (0, 0, 0), (255, 0, 0), (255, 255, 255),
+        ])
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": "0102030405060708", "kind": 0,
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
+        })
+        request = MultipartRequest([
+            MultipartPart("mac", "0102030405060708"),
+            MultipartPart("dither", "0"),
+            MultipartPart("lut", "2"),
+            MultipartPart("ttl", "5"),
+            MultipartPart("contentmode", "24"),
+            MultipartPart("image", buffer.getvalue(), "test.png"),
+        ])
+
+        response = await self.server.image_upload(request)
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(len(self.server.radio.pending), 1)
+        pending = self.server.radio.pending[0]
+        self.assertEqual(pending[0], "0102030405060708")
+        self.assertEqual(pending[3], 0x30)
+        self.assertEqual(pending[4], 2)
+        self.assertEqual(pending[5], 0)
+        self.assertEqual(pending[6], 5)
+        self.assertTrue(pending[7])
+        self.assertEqual(len(self.server.radio.sent_data), 1)
+        version, image_data = self.server.radio.sent_data[0]
+        self.assertEqual(
+            self.server.image_store.get("0102030405060708", version),
+            image_data,
+        )
+        self.assertEqual(self.server.tags["0102030405060708"]["pending"], 1)
+
+    async def test_data_needed_is_served_from_persistent_image_store(self):
+        image_data = b"prepared-tag-image"
+        version = 0x1122334455667788
+        self.server.image_store.save("0102030405060708", version, image_data)
+
+        await self.server._serve_requested_data(
+            "0102030405060708", version, 0, len(image_data)
+        )
+
+        self.assertEqual(
+            self.server.radio.data_ranges,
+            [(version, 0, len(image_data))],
         )
 
 if __name__ == "__main__":
