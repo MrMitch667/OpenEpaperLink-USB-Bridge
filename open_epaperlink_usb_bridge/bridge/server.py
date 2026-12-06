@@ -4,10 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from aiohttp import web, WSMsgType
 
 from . import protocol as p
+from .image_converter import convert_jpeg
+from .image_store import ImageStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,10 +27,15 @@ LONG_LED_PATTERN = bytes((0x11, 0xE4, 0x33, 50, 0, 0, 0, 0, 0, 0, 60, 0))
 
 
 class APServer:
-    def __init__(self, radio, host: str = "0.0.0.0", port: int = 8080):
+    def __init__(
+        self, radio, host: str = "0.0.0.0", port: int = 8080, image_store=None
+    ):
         self.radio = radio
         self.host = host
         self.port = port
+        self.image_store = image_store or ImageStore(
+            os.environ.get("OEPL_DATA_DIR", "/data")
+        )
         self.started = time.time()
         self.config = {
             "channel": 25,
@@ -39,6 +47,7 @@ class APServer:
         }
         self.tags: dict[str, dict] = {}
         self.pending_commands: dict[str, int] = {}
+        self.pending_images: dict[str, dict] = {}
         self.websockets: set[web.WebSocketResponse] = set()
         self.app = web.Application(client_max_size=16 * 1024 * 1024)
         self.app.add_routes([
@@ -225,11 +234,18 @@ class APServer:
             )
 
         elif event_type == "data_needed":
-            _LOGGER.warning(
-                "Radio needs image data for %s (version %s, offset %s, length %s); "
-                "image conversion and block delivery are not implemented yet",
-                event.get("mac"), event.get("data_version"),
-                event.get("offset"), event.get("length"),
+            mac = str(event.get("mac", "")).replace(":", "").upper()
+            data_version = int(event.get("data_version", 0))
+            offset = int(event.get("offset", 0))
+            length = int(event.get("length", 0))
+            _LOGGER.info(
+                "Radio requests image data for %s (version %016X, offset %d, length %d)",
+                mac, data_version, offset, length,
+            )
+            # Do not await the transfer in the serial reader callback: the reader
+            # must remain free to receive the DATA_CHUNK acknowledgements.
+            asyncio.create_task(
+                self._serve_requested_data(mac, data_version, offset, length)
             )
         elif event_type == "block_served":
             mac = str(event.get("mac", "")).replace(":", "").upper()
@@ -243,10 +259,16 @@ class APServer:
             _LOGGER.info("Radio reported %s for %s", event_type, mac)
             record = self.tags.get(mac)
             command = self.pending_commands.pop(mac, None)
+            image = self.pending_images.pop(mac, None)
             if record is not None:
                 record["pending"] = max(0, int(record.get("pending", 0)) - 1)
                 if event_type == "transfer_complete" and command == CMD_DO_DEEPSLEEP:
                     record["nextcheckin"] = 3216153600
+                if event_type == "transfer_complete" and image is not None:
+                    record["hash"] = image["md5_hex"]
+                    record["imgtype"] = image["data_type"]
+                    record["updatecount"] = int(record.get("updatecount", 0)) + 1
+                    record["updatelast"] = int(time.time())
                 await self._broadcast(json.dumps({"tags": [record]}))
             if event_type == "transfer_complete":
                 await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer complete"}))
@@ -341,11 +363,108 @@ class APServer:
         return web.Response(text="ok, request transmitted")
 
     async def image_upload(self, request):
-        # Do not acknowledge an upload that cannot actually be displayed.
-        raise web.HTTPNotImplemented(
-            text="Image upload is not implemented yet: JPEG-to-tag-format conversion, "
-                 "AP pending scheduling and DATA_CHUNK transfer are still required."
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
+
+        data = await self._request_data(request)
+        files = data.pop("_files", {})
+        image_data = files.get("image")
+        if image_data is None and files:
+            image_data = next(iter(files.values()))
+        if not image_data:
+            raise web.HTTPBadRequest(text="Multipart image file is required")
+
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+
+        hw_type = self._as_int(record.get("hwType"), 0)
+        dither = self._as_int(data.get("dither"), 1)
+        rotate = self._as_int(data.get("rotate"), record.get("rotate", 0))
+        invert = self._as_int(data.get("invert"), record.get("invert", 0))
+        lut = self._as_int(data.get("lut"), record.get("lut", 1)) & 0x03
+        ttl_min = max(1, self._as_int(data.get("ttl"), 1))
+        content_mode = self._as_int(data.get("contentmode"), 24)
+
+        try:
+            converted = convert_jpeg(
+                image_data, hw_type, dither=dither, rotate=rotate, invert=invert
+            )
+        except ValueError as err:
+            if "not yet supported" in str(err):
+                raise web.HTTPNotImplemented(text=str(err)) from err
+            raise web.HTTPBadRequest(text=str(err)) from err
+
+        self.image_store.save(mac, converted.data_version, converted.data)
+        try:
+            await self.radio.set_pending(
+                mac, converted.data_version, len(converted.data),
+                converted.data_type, lut, 0, ttl_min, True,
+            )
+            preloaded = await self.radio.send_data(
+                converted.data_version, converted.data
+            )
+        except Exception as err:
+            try:
+                await self.radio.cancel_pending(mac)
+            except Exception:
+                _LOGGER.debug("Could not cancel failed image upload for %s", mac, exc_info=True)
+            raise web.HTTPBadGateway(text=f"Could not queue image for tag: {err}") from err
+
+        if not preloaded:
+            _LOGGER.warning(
+                "Image %016X for %s exceeds available radio cache; blocks will be served on demand",
+                converted.data_version, mac,
+            )
+
+        self.pending_commands.pop(mac, None)
+        self.pending_images[mac] = {
+            "data_version": converted.data_version,
+            "md5_hex": converted.md5_hex,
+            "data_type": converted.data_type,
+        }
+        record.update({
+            "pending": 1,
+            "nextupdate": 0,
+            "contentMode": content_mode,
+            "lut": lut,
+            "imgtype": converted.data_type,
+            "modecfgjson": json.dumps({"dither": dither, "ttl": ttl_min}),
+        })
+        await self._broadcast(json.dumps({"tags": [record]}))
+        _LOGGER.info(
+            "Queued image for %s: %dx%d, %d bytes, type 0x%02X, version %016X",
+            mac, converted.width, converted.height, len(converted.data),
+            converted.data_type, converted.data_version,
         )
+        return web.Response(text="Ok, saved")
+
+    async def _serve_requested_data(
+        self, mac: str, data_version: int, offset: int, length: int
+    ) -> None:
+        try:
+            data = self.image_store.get(mac, data_version)
+            if data is None:
+                _LOGGER.error(
+                    "No stored image for DATA_NEEDED from %s (version %016X)",
+                    mac, data_version,
+                )
+                return
+            sent = await self.radio.send_data_range(
+                data_version, data, offset, length
+            )
+            if not sent:
+                _LOGGER.warning(
+                    "Radio cache rejected requested image range for %s (version %016X)",
+                    mac, data_version,
+                )
+        except Exception:
+            _LOGGER.exception(
+                "Failed to serve image data for %s (version %016X)", mac, data_version
+            )
 
     @staticmethod
     async def _request_data(request):
@@ -356,13 +475,14 @@ class APServer:
         if request.content_type.startswith("multipart/"):
             reader = await request.multipart()
             data = {}
+            files = {}
             async for part in reader:
                 if part.filename:
-                    # Consume the upload to avoid leaving unread request bytes.
-                    while await part.read_chunk():
-                        pass
+                    files[part.name] = await part.read(decode=False)
                 else:
                     data[part.name] = await part.text()
+            if files:
+                data["_files"] = files
             return data
         return {}
 
