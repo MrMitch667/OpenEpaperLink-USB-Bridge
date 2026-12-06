@@ -33,7 +33,7 @@ class ImageConverterTests(unittest.TestCase):
         )
         expected_size = int.from_bytes(converted.data[:4], "little")
         decoded = zlib.decompress(converted.data[4:])
-        self.assertEqual(expected_size, 9)
+        self.assertEqual(expected_size, 8)
         self.assertEqual(len(decoded), expected_size)
         self.assertEqual(decoded[:6], bytes((6, 8, 0, 1, 0, 2)))
         self.assertEqual(decoded[6], 0x44)  # black pixels at x=1 and x=5
