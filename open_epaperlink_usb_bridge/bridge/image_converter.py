@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
 import zlib
 from dataclasses import dataclass
 
@@ -111,8 +112,13 @@ def _ordered_mix(
     if palette[second] > palette[closest]:
         closest, second = second, closest
         closest_dist, second_dist = second_dist, closest_dist
-    denominator = closest_dist + second_dist
-    weight = closest_dist / denominator if denominator else 0.0
+    d1 = struct.unpack("<f", struct.pack("<f", float(closest_dist)))[0]
+    d2 = struct.unpack("<f", struct.pack("<f", float(second_dist)))[0]
+    denominator = struct.unpack("<f", struct.pack("<f", d1 + d2))[0]
+    weight = (
+        struct.unpack("<f", struct.pack("<f", d1 / denominator))[0]
+        if denominator else 0.0
+    )
     if weight <= 0.03:
         level = 0
     elif weight < 0.30:
