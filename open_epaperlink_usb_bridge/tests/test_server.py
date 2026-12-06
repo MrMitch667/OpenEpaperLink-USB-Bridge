@@ -365,6 +365,11 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.radio.pending[-1][1], version)
         self.assertEqual(self.server.radio.pending[-1][3:7], (0x30, 2, 0, 5))
         self.assertEqual(self.server.radio.sent_data[-1], (version, image_data))
+        reloaded = APServer(
+            FakeRadio(), image_store=ImageStore(self.temp_dir.name)
+        )
+        self.assertIn(mac, reloaded.pending_images)
+        self.assertEqual(reloaded.pending_images[mac]["data_version"], version)
 
     async def test_tag_alias_is_persisted_by_save_cfg(self):
         mac = "0102030405060708"
