@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import html
 import json
 import logging
 import os
+import struct
 import time
 from pathlib import Path
 from aiohttp import web, WSMsgType
@@ -22,6 +25,12 @@ CMD_DO_RESET_SETTINGS = 2
 CMD_DO_DEEPSLEEP = 3
 CMD_DO_LEDFLASH = 4
 DATATYPE_COMMAND_DATA = 0xAF
+DATATYPE_FW_UPDATE = 0x03
+TAG_FW_APP_START = 0x4000
+TAG_FW_MIN_SIZE = 8192
+TAG_FW_MAX_SIZE = 196608 - TAG_FW_APP_START
+TAG_FW_RAM_START = 0x20000000
+TAG_FW_RAM_END = 0x20006000
 
 DEFAULT_LED_PATTERN = bytes((0x81, 0x3C, 0x13, 10, 0xE4, 0x53, 10, 0x03, 0xA3, 10, 2, 0))
 LONG_LED_PATTERN = bytes((0x11, 0xE4, 0x33, 50, 0, 0, 0, 0, 0, 0, 60, 0))
@@ -75,6 +84,19 @@ class APServer:
             pass
         except (OSError, ValueError):
             _LOGGER.exception("Could not load persisted AP configuration")
+        self.firmware_updates_path = self.data_dir / "firmware_updates.json"
+        try:
+            loaded_updates = json.loads(self.firmware_updates_path.read_text(encoding="utf-8"))
+            self.firmware_updates: dict[str, dict] = loaded_updates if isinstance(loaded_updates, dict) else {}
+        except FileNotFoundError:
+            self.firmware_updates = {}
+        except (OSError, ValueError):
+            _LOGGER.exception("Could not load persisted firmware update state")
+            self.firmware_updates = {}
+        self._restored_pending_firmware = {
+            mac for mac, job in self.firmware_updates.items()
+            if job.get("status") in ("queued", "transferring")
+        }
         self.tags_path = self.data_dir / "tags.json"
         try:
             loaded_tags = json.loads(self.tags_path.read_text(encoding="utf-8"))
@@ -112,6 +134,9 @@ class APServer:
             web.post("/reboot", self.reboot),
             web.post("/imgupload", self.image_upload),
             web.get("/led_flash", self.led_flash),
+            web.get("/firmware", self.firmware_page),
+            web.get("/firmware/status", self.firmware_status),
+            web.post("/firmware/update", self.firmware_upload),
         ])
         self.app.on_startup.append(self._startup)
         self.app.on_cleanup.append(self._cleanup)
@@ -248,6 +273,10 @@ class APServer:
             # pending image when that tag next checks in, rather than trying
             # to refill the finite cache for every tag at once.
             self._restored_pending_images = set(self.pending_images)
+            self._restored_pending_firmware = {
+                mac for mac, job in self.firmware_updates.items()
+                if job.get("status") in ("queued", "transferring")
+            }
             return
         if event_type == "checkin":
             mac = str(event["mac"]).replace(":", "").upper()
@@ -304,6 +333,19 @@ class APServer:
                 })
 
             self._save_tags()
+            firmware_job = self.firmware_updates.get(mac)
+            if firmware_job and firmware_job.get("status") == "transferred":
+                previous_version = self._as_int(firmware_job.get("from_version"), -1)
+                if record.get("ver") and record.get("ver") != previous_version:
+                    firmware_job["status"] = "completed"
+                    firmware_job["reported_version"] = record["ver"]
+                    firmware_job["completed_at"] = now
+                    self._save_firmware_updates()
+                    _LOGGER.info("Tag firmware update completed for %s: 0x%04X -> 0x%04X", mac, previous_version & 0xFFFF, record["ver"])
+                    await self._broadcast(json.dumps({"firmware": firmware_job}))
+            if mac in self._restored_pending_firmware:
+                self._restored_pending_firmware.discard(mac)
+                asyncio.create_task(self._resend_pending_firmware(mac))
             if mac in self._restored_pending_images:
                 self._restored_pending_images.discard(mac)
                 asyncio.create_task(self._resend_pending_image(mac))
@@ -341,6 +383,7 @@ class APServer:
             record = self.tags.get(mac)
             command = self.pending_commands.pop(mac, None)
             image = self.pending_images.pop(mac, None)
+            firmware_job = self.firmware_updates.get(mac)
             self._restored_pending_images.discard(mac)
             if record is not None:
                 record["pending"] = max(0, int(record.get("pending", 0)) - 1)
@@ -351,6 +394,16 @@ class APServer:
                     record["imgtype"] = image["data_type"]
                     record["updatecount"] = int(record.get("updatecount", 0)) + 1
                     record["updatelast"] = int(time.time())
+                if firmware_job and firmware_job.get("status") in ("queued", "transferring"):
+                    if event_type == "transfer_complete":
+                        firmware_job["status"] = "transferred"
+                        firmware_job["transferred_at"] = int(time.time())
+                        _LOGGER.info("Firmware payload transferred to %s; waiting for its next version report", mac)
+                    else:
+                        firmware_job["status"] = "failed"
+                        firmware_job["error"] = "Tag did not complete the firmware transfer"
+                    self._save_firmware_updates()
+                    await self._broadcast(json.dumps({"firmware": firmware_job}))
                 if image is not None:
                     try:
                         mode_config = json.loads(record.get("modecfgjson") or "{}")
@@ -411,6 +464,11 @@ class APServer:
             self.pending_commands.pop(mac, None)
             self.pending_images.pop(mac, None)
             self._restored_pending_images.discard(mac)
+            if mac in self.firmware_updates and self.firmware_updates[mac].get("status") in ("queued", "transferring"):
+                self.firmware_updates[mac]["status"] = "cancelled"
+                self.firmware_updates[mac]["cancelled_at"] = int(time.time())
+                self._save_firmware_updates()
+            self._restored_pending_firmware.discard(mac)
             record["pending"] = 0
             try:
                 mode_config = json.loads(record.get("modecfgjson") or "{}")
@@ -513,6 +571,114 @@ class APServer:
         temporary = self.tags_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(self.tags, indent=2), encoding="utf-8")
         os.replace(temporary, self.tags_path)
+
+    def _save_firmware_updates(self) -> None:
+        temporary = self.firmware_updates_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.firmware_updates, indent=2), encoding="utf-8")
+        os.replace(temporary, self.firmware_updates_path)
+
+    @staticmethod
+    def validate_tag_firmware(data: bytes) -> None:
+        """Validate an application-only nRF52811 image, not a full-flash image."""
+        if not isinstance(data, bytes) or not TAG_FW_MIN_SIZE <= len(data) <= TAG_FW_MAX_SIZE:
+            raise ValueError(
+                f"Firmware must be an application-only nRF52811 OTA image between "
+                f"{TAG_FW_MIN_SIZE} and {TAG_FW_MAX_SIZE} bytes; do not use a full-flash image"
+            )
+        stack_pointer, reset_handler = struct.unpack_from("<II", data)
+        if stack_pointer <= TAG_FW_RAM_START or stack_pointer > TAG_FW_RAM_END or stack_pointer & 0x03:
+            raise ValueError("Invalid nRF52811 application stack pointer")
+        reset_address = reset_handler & ~1
+        if not (reset_handler & 1) or not TAG_FW_APP_START <= reset_address < TAG_FW_APP_START + len(data):
+            raise ValueError("Invalid nRF52811 application reset vector; select the -ota.bin file")
+
+    async def firmware_page(self, request):
+        options = []
+        for mac, record in sorted(self.tags.items()):
+            label = f"{record.get('alias') or mac} — {mac} — HW 0x{self._as_int(record.get('hwType'), 0):02X} — FW 0x{self._as_int(record.get('ver'), 0):04X}"
+            options.append(f'<option value="{html.escape(mac, quote=True)}">{html.escape(label)}</option>')
+        if not options:
+            options.append('<option value="">No tags discovered yet</option>')
+        page = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenEPaperLink tag firmware update</title>
+<style>body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}label{display:block;margin:1rem 0 .35rem}input,select,button{font:inherit;padding:.65rem;max-width:100%}button{cursor:pointer;margin-top:1rem}fieldset{margin-top:1rem}pre{white-space:pre-wrap;background:#f3f3f3;padding:1rem;border-radius:6px}small{color:#555}</style>
+<h1>Tag firmware update</h1>
+<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in.</p>
+<form id="update"><label for="mac">Target tag</label><select id="mac" name="mac" required>__OPTIONS__</select>
+<label for="firmware">Firmware file</label><input id="firmware" name="firmware" type="file" accept=".bin,application/octet-stream" required>
+<fieldset><label><input type="checkbox" required> I selected the matching nRF52811 <code>-ota.bin</code> application image, not a <code>-full-flash.bin</code> image.</label></fieldset>
+<button type="submit">Queue firmware update</button></form><pre id="result">Ready.</pre><h2>Update status</h2><pre id="status">Loading…</pre>
+<script>
+const form=document.querySelector('#update'),result=document.querySelector('#result'),status=document.querySelector('#status');
+async function refresh(){try{const r=await fetch('/firmware/status');status.textContent=JSON.stringify(await r.json(),null,2)}catch(e){status.textContent=String(e)}}
+form.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(form);fd.append('confirm','yes');result.textContent='Uploading and queueing…';try{const r=await fetch('/firmware/update',{method:'POST',body:fd});const t=await r.text();result.textContent=t;if(!r.ok)throw new Error(t);form.reset();await refresh()}catch(err){result.textContent='Update was not queued: '+err}});
+refresh();setInterval(refresh,5000);
+</script></html>""".replace("__OPTIONS__", "".join(options))
+        return web.Response(text=page, content_type="text/html")
+
+    async def firmware_status(self, request):
+        return web.json_response({
+            "radio_connected": self.radio.connected.is_set(),
+            "updates": self.firmware_updates,
+        })
+
+    async def firmware_upload(self, request):
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
+        data = await self._request_data(request)
+        files = data.pop("_files", {})
+        firmware = files.get("firmware") or files.get("file")
+        if not firmware:
+            raise web.HTTPBadRequest(text="Select a firmware .bin file")
+        if str(data.get("confirm", "")).lower() not in ("yes", "true", "1", "on"):
+            raise web.HTTPBadRequest(text="Explicit firmware compatibility confirmation is required")
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+        if int(record.get("pending", 0)) > 0:
+            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")
+        try:
+            self.validate_tag_firmware(firmware)
+        except (ValueError, struct.error) as err:
+            raise web.HTTPBadRequest(text=str(err)) from err
+
+        digest = hashlib.md5(firmware).digest()
+        data_version = int.from_bytes(digest[:8], "little")
+        filename = "uploaded-nrf52811-ota.bin"
+        self.image_store.save(mac, data_version, firmware)
+        try:
+            await self.radio.set_pending(mac, data_version, len(firmware), DATATYPE_FW_UPDATE, 0, 0, 10, True)
+            preloaded = await self.radio.send_data(data_version, firmware)
+        except Exception as err:
+            try:
+                await self.radio.cancel_pending(mac)
+            except Exception:
+                _LOGGER.debug("Could not cancel failed firmware update for %s", mac, exc_info=True)
+            raise web.HTTPBadGateway(text=f"Could not queue tag firmware update: {err}") from err
+
+        now = int(time.time())
+        job = {
+            "mac": mac, "filename": filename, "size": len(firmware),
+            "md5": digest.hex(), "data_version": data_version,
+            "data_type": DATATYPE_FW_UPDATE,
+            "from_version": self._as_int(record.get("ver"), 0),
+            "status": "queued", "created_at": now, "preloaded": bool(preloaded),
+        }
+        self.firmware_updates[mac] = job
+        self._restored_pending_firmware.discard(mac)
+        record["pending"] = int(record.get("pending", 0)) + 1
+        record["nextupdate"] = 0
+        self._save_firmware_updates()
+        self._save_tags()
+        await self._broadcast(json.dumps({"tags": [record], "firmware": job}))
+        if not preloaded:
+            _LOGGER.warning("Firmware for %s exceeds available radio cache; blocks will be served on demand", mac)
+        _LOGGER.info("Queued nRF52811 OTA firmware for %s (%d bytes, MD5 %s)", mac, len(firmware), digest.hex())
+        return web.json_response({"success": True, "update": job}, status=202)
 
     async def reboot(self, request):
         raise web.HTTPNotImplemented(text="The current H2 USB protocol has no radio reboot command")
@@ -682,6 +848,35 @@ class APServer:
         except Exception:
             self._restored_pending_images.add(mac)
             _LOGGER.exception("Could not restore pending image for %s", mac)
+
+    async def _resend_pending_firmware(self, mac: str) -> None:
+        job = self.firmware_updates.get(mac)
+        record = self.tags.get(mac)
+        if not job or not record or not self.radio.connected.is_set():
+            return
+        if job.get("status") not in ("queued", "transferring"):
+            return
+        data_version = self._as_int(job.get("data_version"), -1)
+        firmware = self.image_store.get(mac, data_version)
+        if firmware is None:
+            job["status"] = "failed"
+            job["error"] = "Stored firmware image is missing; upload it again"
+            record["pending"] = 0
+            self._save_firmware_updates()
+            self._save_tags()
+            await self._broadcast(json.dumps({"tags": [record], "firmware": job}))
+            return
+        try:
+            await self.radio.set_pending(mac, data_version, len(firmware), DATATYPE_FW_UPDATE, 0, 0, 10, True)
+            preloaded = await self.radio.send_data(data_version, firmware)
+            job["status"] = "queued"
+            job["preloaded"] = bool(preloaded)
+            job.pop("error", None)
+            self._save_firmware_updates()
+            _LOGGER.info("Restored pending firmware update for %s after radio reconnect", mac)
+        except Exception:
+            self._restored_pending_firmware.add(mac)
+            _LOGGER.exception("Could not restore pending firmware update for %s", mac)
 
     async def _serve_requested_data(
         self, mac: str, data_version: int, offset: int, length: int
