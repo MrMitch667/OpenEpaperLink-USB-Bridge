@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current release: 0.2.1 — early development. Tag discovery, image delivery for supported hardware, and common tag commands are implemented; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.2 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -50,7 +50,7 @@ This release is still an integration-development build:
 - `/reboot` for the AP is not implemented because protocol v2 currently has no H2 radio reset command. Tag reboot is supported separately through `/tag_cmd`.
 - AP configuration keys are persisted and exposed to the integration. Only settings supported by the H2 radio (channel, transmit power, lock and LED brightness) are applied to the radio; Wi-Fi, TFT, sub-GHz and other S3/C6-specific options have no effect.
 - Full compatibility with every entity and service in the existing integration has not been demonstrated.
-- Automated conversion, protocol, server and container-build tests pass, but physical image delivery and refresh still need to be verified on real tags.
+- Tag OTA currently accepts application-only nRF52811 images such as `Newton_M3_Universal-ota.bin`. It validates the nRF52811 application vectors and rejects full-flash images such as `Newton_M3_Universal-full-flash.bin`. Upload one tag at a time and verify the tag reports its new firmware version after reboot.\n- OTA transfer is queued until the tag checks in; it is not an immediate push. A completed radio transfer is reported separately from successful boot of the new firmware.
 
 Unsupported operations return an explicit HTTP error instead of silently reporting success.
 
