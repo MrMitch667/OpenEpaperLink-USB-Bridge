@@ -86,5 +86,30 @@ class TagCommandTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offsets, [240, 480, 720, 960])
         self.assertTrue(all(message_type == 0x06 for message_type, _ in link.chunks))
 
+    async def test_data_range_restarts_chunk_alignment_at_each_4k_boundary(self):
+        import struct
+        link = CapturingLink()
+        data = bytes((index % 251 for index in range(5000)))
+
+        result = await SerialLink.send_data_range(
+            link, 0x1122334455667788, data, 0, len(data)
+        )
+
+        self.assertTrue(result)
+        offsets_and_lengths = [
+            (struct.unpack("<QII", payload[:16])[1], len(payload) - 16)
+            for _, payload in link.chunks
+        ]
+        self.assertEqual(
+            [offset for offset, _ in offsets_and_lengths],
+            list(range(0, 4081, 240)) + [4096, 4336, 4576, 4816],
+        )
+        for offset, length in offsets_and_lengths:
+            block_offset = offset % 4096
+            self.assertEqual(block_offset % 240, 0)
+            self.assertLessEqual(block_offset + length, 4096)
+            self.assertGreater(length, 0)
+            self.assertLessEqual(length, 240)
+
 if __name__ == "__main__":
     unittest.main()
