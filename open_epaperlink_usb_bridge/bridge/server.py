@@ -334,15 +334,25 @@ class APServer:
 
             self._save_tags()
             firmware_job = self.firmware_updates.get(mac)
-            if firmware_job and firmware_job.get("status") == "transferred":
+            if firmware_job and firmware_job.get("status") == "transferred" and record.get("ver"):
                 previous_version = self._as_int(firmware_job.get("from_version"), -1)
-                if record.get("ver") and record.get("ver") != previous_version:
+                firmware_job["reported_version"] = record["ver"]
+                firmware_job["checked_in_at"] = now
+                if record["ver"] != previous_version:
                     firmware_job["status"] = "completed"
-                    firmware_job["reported_version"] = record["ver"]
-                    firmware_job["completed_at"] = now
-                    self._save_firmware_updates()
-                    _LOGGER.info("Tag firmware update completed for %s: 0x%04X -> 0x%04X", mac, previous_version & 0xFFFF, record["ver"])
-                    await self._broadcast(json.dumps({"firmware": firmware_job}))
+                    firmware_job["result"] = "Firmware version changed after OTA"
+                else:
+                    # The same binary/version may legitimately be re-flashed. A
+                    # returning tag proves it rebooted, but not that its image changed.
+                    firmware_job["status"] = "returned_same_version"
+                    firmware_job["result"] = "Tag checked in after OTA, but reported the same firmware version"
+                firmware_job["completed_at"] = now
+                self._save_firmware_updates()
+                _LOGGER.info(
+                    "Tag returned after firmware OTA for %s: reported 0x%04X (before 0x%04X)",
+                    mac, record["ver"], previous_version & 0xFFFF,
+                )
+                await self._broadcast(json.dumps({"firmware": firmware_job}))
             if mac in self._restored_pending_firmware:
                 self._restored_pending_firmware.discard(mac)
                 asyncio.create_task(self._resend_pending_firmware(mac))
