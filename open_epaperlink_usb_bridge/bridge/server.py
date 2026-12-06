@@ -596,8 +596,13 @@ class APServer:
     @staticmethod
     def validate_tag_firmware(data: bytes) -> None:
         """Validate an application-only nRF52811 image, not a full-flash image."""
+        if isinstance(data, (bytearray, memoryview)):
+            data = bytes(data)
         if not isinstance(data, bytes):
-            raise ValueError("Uploaded firmware payload is not binary data")
+            raise ValueError(
+                "Uploaded firmware payload is not binary data "
+                f"(received {type(data).__name__})"
+            )
         if not TAG_FW_MIN_SIZE <= len(data) <= TAG_FW_MAX_SIZE:
             raise ValueError(
                 f"Received {len(data)} bytes; firmware must be an application-only "
@@ -967,6 +972,10 @@ refresh();setInterval(refresh,5000);
                 is_file = part.filename is not None or part.name in ("firmware", "file", "image")
                 if is_file:
                     payload = await part.read(decode=False)
+                    # Keep upload payloads as immutable bytes regardless of the
+                    # concrete bytes-like type returned by the multipart reader.
+                    if isinstance(payload, (bytearray, memoryview)):
+                        payload = bytes(payload)
                     files[part.name] = payload
                     file_sizes[part.name] = len(payload)
                     if part.filename:
