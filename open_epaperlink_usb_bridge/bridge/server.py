@@ -37,14 +37,43 @@ class APServer:
             os.environ.get("OEPL_DATA_DIR", "/data")
         )
         self.started = time.time()
+        self.data_dir = (
+            image_store.directory.parent if image_store is not None
+            else __import__("pathlib").Path(os.environ.get("OEPL_DATA_DIR", "/data"))
+        )
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.data_dir / "ap_config.json"
         self.config = {
+            "alias": "OpenEpaperLink USB Bridge",
             "channel": 25,
-            "subghz_channel": 255,
-            "tx_power": 127,
+            "subghzchannel": 255,
+            "subghzspeed": 0,
             "led": 255,
+            "tft": 0,
+            "language": 0,
+            "maxsleep": 60,
+            "stopsleep": 0,
+            "preview": 0,
+            "nightlyreboot": 0,
             "lock": 0,
+            "ble": 0,
+            "sleeptime1": 0,
+            "sleeptime2": 0,
+            "wifipower": 0,
+            "timezone": "UTC0",
+            "discovery": 0,
+            "showtimestamp": 0,
+            "repo": "",
+            "env": "OpenEpaperLink_ESP32_H2_USB_BRIDGE",
+            "tx_power": 127,
             "log": 0,
         }
+        try:
+            self.config.update(json.loads(self.config_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            _LOGGER.exception("Could not load persisted AP configuration")
         self.tags: dict[str, dict] = {}
         self.pending_commands: dict[str, int] = {}
         self.pending_images: dict[str, dict] = {}
@@ -97,7 +126,18 @@ class APServer:
         })
 
     async def get_ap_config(self, request):
-        return web.json_response(self.config)
+        config = dict(self.config)
+        config.update({
+            "C6": "0",
+            "H2": "1",
+            "TLSR": "0",
+            "savespace": "0",
+            "hasFlasher": "0",
+            "hasBLE": "0",
+            "hasSubGhz": "0",
+            "apstate": "1" if self.radio.connected.is_set() else "0",
+        })
+        return web.json_response(config)
 
     async def get_db(self, request):
         """Return the AP-compatible tag database page.
@@ -285,16 +325,21 @@ class APServer:
 
     async def save_ap_config(self, request):
         data = await self._request_data(request)
+        # Keep AP-side settings even when this H2-only bridge cannot act on
+        # them. The stock integration can still read and edit the same keys.
         self.config.update(data)
-        channel = self._as_int(self.config.get("channel"), 0xFF)
-        subghz = self._as_int(self.config.get("subghz_channel"), 0xFF)
-        tx_power = self._as_int(self.config.get("tx_power"), 0x7F)
+        channel = self._as_int(self.config.get("channel"), 25)
+        subghz = self._as_int(self.config.get("subghzchannel"), 255)
+        tx_power = self._as_int(self.config.get("tx_power"), 127)
         flags = self._as_int(self.config.get("log"), 0) & 1
         lock = self._as_int(self.config.get("lock"), 0)
         flags |= (lock & 0x03) << 1
         led = self._as_int(self.config.get("led"), 255)
         if self.radio.connected.is_set():
             await self.radio.set_config(channel, subghz, tx_power, flags, led)
+        temporary = self.config_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        os.replace(temporary, self.config_path)
         await self._broadcast(json.dumps({"apitem": {"type": "change"}}))
         return web.json_response({"success": True})
 
