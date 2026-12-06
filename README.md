@@ -35,13 +35,14 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
 - H2 channel/power/LED configuration and cancel-pending support.
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
+- Individual nRF52811 Newton M3 OTA firmware updates through `http://<HA-host>:8080/firmware`, including application-vector validation, per-tag queueing, persistent transfer storage, reconnect recovery and version-based completion reporting.
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
 - Four-chunk DATA_CHUNK window and on-demand DATA_NEEDED block serving.
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
 - Reapply saved H2 radio settings after USB reconnects and restore interrupted pending image transfers when the tag checks in again.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
-## Important limitations in 0.2.1
+## Important limitations in 0.2.2
 
 This release is still an integration-development build:
 
@@ -50,7 +51,8 @@ This release is still an integration-development build:
 - `/reboot` for the AP is not implemented because protocol v2 currently has no H2 radio reset command. Tag reboot is supported separately through `/tag_cmd`.
 - AP configuration keys are persisted and exposed to the integration. Only settings supported by the H2 radio (channel, transmit power, lock and LED brightness) are applied to the radio; Wi-Fi, TFT, sub-GHz and other S3/C6-specific options have no effect.
 - Full compatibility with every entity and service in the existing integration has not been demonstrated.
-- Tag OTA currently accepts application-only nRF52811 images such as `Newton_M3_Universal-ota.bin`. It validates the nRF52811 application vectors and rejects full-flash images such as `Newton_M3_Universal-full-flash.bin`. Upload one tag at a time and verify the tag reports its new firmware version after reboot.\n- OTA transfer is queued until the tag checks in; it is not an immediate push. A completed radio transfer is reported separately from successful boot of the new firmware.
+- Tag OTA currently accepts application-only nRF52811 images such as `Newton_M3_Universal-ota.bin`. It validates the nRF52811 application vectors and rejects full-flash images such as `Newton_M3_Universal-full-flash.bin`. Upload one tag at a time and verify the tag reports its new firmware version after reboot.
+- OTA transfer is queued until the tag checks in; it is not an immediate push. A completed radio transfer is reported separately from successful boot of the new firmware.
 
 Unsupported operations return an explicit HTTP error instead of silently reporting success.
 
