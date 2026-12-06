@@ -40,7 +40,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
-## Important limitations in 0.1.0
+## Important limitations in 0.2.0
 
 This release is still an integration-development build:
 
