@@ -161,11 +161,19 @@ class APServer:
         return web.json_response(config)
 
     async def get_db(self, request):
-        """Return the AP-compatible tag database page.
+        """Return a single tag or an AP-compatible page of the tag database."""
+        if "mac" in request.query:
+            mac = str(request.query.get("mac", "")).replace(":", "").replace("-", "").upper()
+            if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+                raise web.HTTPBadRequest(text="Invalid tag MAC")
+            record = self.tags.get(mac)
+            return web.json_response({
+                "tags": [record] if record is not None else [],
+                "continu": 0,
+            })
 
-        The stock integration requests subsequent pages with ?pos=<index>.
-        Keep each response close to the stock AP's 5 KB JSON page size.
-        """
+        # The stock integration requests subsequent pages with ?pos=<index>.
+        # Keep each response close to the stock AP's 5 KB JSON page size.
         try:
             position = int(request.query.get("pos", "0"))
         except (TypeError, ValueError):
