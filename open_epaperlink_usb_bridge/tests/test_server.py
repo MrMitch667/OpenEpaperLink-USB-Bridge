@@ -131,7 +131,12 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_tag_command_uses_radio_command_data(self):
         await self.server.publish_radio_event({
             "type": "checkin", "mac": "0102030405060708", "kind": 0,
-            "tag_data": {"last_packet_rssi": -50},
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
         })
         response = await self.server.tag_command(
             FormRequest({"mac": "0102030405060708", "cmd": "reboot"})
@@ -145,7 +150,12 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_clear_cancels_radio_pending_data(self):
         await self.server.publish_radio_event({
             "type": "checkin", "mac": "0102030405060708", "kind": 0,
-            "tag_data": {"last_packet_rssi": -50},
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
         })
         response = await self.server.tag_command(
             FormRequest({"mac": "0102030405060708", "cmd": "clear"})
@@ -156,7 +166,12 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_led_flash_accepts_exactly_twelve_bytes(self):
         await self.server.publish_radio_event({
             "type": "checkin", "mac": "0102030405060708", "kind": 0,
-            "tag_data": {"last_packet_rssi": -50},
+            "tag_data": {
+                "last_packet_rssi": -50, "last_packet_lqi": 180,
+                "temperature": 21, "battery_mv": 3000, "hw_type": 0x41,
+                "wakeup_reason": 0, "capabilities": 3,
+                "current_channel": 25, "software_version": 0x002B,
+            },
         })
         pattern = "0102030405060708090a0b0c"
         response = await self.server.led_flash(
