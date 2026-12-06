@@ -4,8 +4,23 @@ from bridge.serial_link import SerialLink
 
 
 class CapturingLink:
+    def __init__(self):
+        import asyncio
+        self.request_lock = asyncio.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.chunks = []
+
     async def set_pending(self, *args):
         self.args = args
+
+    async def _request_unlocked(self, message_type, payload):
+        import asyncio
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        self.chunks.append((message_type, payload))
+        await asyncio.sleep(0)
+        self.active -= 1
 
 
 class TagCommandTransportTests(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +65,26 @@ class TagCommandTransportTests(unittest.IsolatedAsyncioTestCase):
                 link, "0102030405060708", 4, b"too short"
             )
 
+
+
+    async def test_data_range_uses_four_chunk_window_and_absolute_offsets(self):
+        import struct
+        link = CapturingLink()
+        data = bytes((index % 251 for index in range(1200)))
+
+        result = await SerialLink.send_data_range(
+            link, 0x1122334455667788, data, 240, 960
+        )
+
+        self.assertTrue(result)
+        self.assertEqual(len(link.chunks), 4)
+        self.assertEqual(link.max_active, 4)
+        offsets = [
+            struct.unpack("<QII", payload[:16])[1]
+            for _, payload in link.chunks
+        ]
+        self.assertEqual(offsets, [240, 480, 720, 960])
+        self.assertTrue(all(message_type == 0x06 for message_type, _ in link.chunks))
 
 if __name__ == "__main__":
     unittest.main()
