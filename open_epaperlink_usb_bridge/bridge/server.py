@@ -74,9 +74,28 @@ class APServer:
             pass
         except (OSError, ValueError):
             _LOGGER.exception("Could not load persisted AP configuration")
-        self.tags: dict[str, dict] = {}
+        self.tags_path = self.data_dir / "tags.json"
+        try:
+            loaded_tags = json.loads(self.tags_path.read_text(encoding="utf-8"))
+            self.tags: dict[str, dict] = loaded_tags if isinstance(loaded_tags, dict) else {}
+        except FileNotFoundError:
+            self.tags = {}
+        except (OSError, ValueError):
+            _LOGGER.exception("Could not load persisted tag database")
+            self.tags = {}
         self.pending_commands: dict[str, int] = {}
         self.pending_images: dict[str, dict] = {}
+        for mac, record in self.tags.items():
+            try:
+                mode_config = json.loads(record.get("modecfgjson") or "{}")
+                if record.get("pending", 0) and "data_version" in mode_config:
+                    self.pending_images[mac] = {
+                        "data_version": int(mode_config["data_version"]),
+                        "md5_hex": mode_config["md5"],
+                        "data_type": int(mode_config["data_type"]),
+                    }
+            except (TypeError, ValueError, KeyError):
+                _LOGGER.warning("Ignoring invalid pending image metadata for %s", mac)
         self.websockets: set[web.WebSocketResponse] = set()
         self.app = web.Application(client_max_size=16 * 1024 * 1024)
         self.app.add_routes([
@@ -86,6 +105,7 @@ class APServer:
             web.get("/get_db", self.get_db),
             web.get("/ws", self.websocket),
             web.post("/save_apcfg", self.save_ap_config),
+            web.post("/save_cfg", self.save_tag_config),
             web.post("/tag_cmd", self.tag_command),
             web.post("/reboot", self.reboot),
             web.post("/imgupload", self.image_upload),
@@ -266,6 +286,7 @@ class APServer:
                     "ver": tag_data["software_version"],
                 })
 
+            self._save_tags()
             await self._broadcast(json.dumps({"tags": [record]}))
             _LOGGER.info(
                 "Tag check-in: %s (kind=%s, RSSI=%s dBm, LQI=%s, hwType=0x%02X)",
@@ -309,6 +330,15 @@ class APServer:
                     record["imgtype"] = image["data_type"]
                     record["updatecount"] = int(record.get("updatecount", 0)) + 1
                     record["updatelast"] = int(time.time())
+                if image is not None:
+                    try:
+                        mode_config = json.loads(record.get("modecfgjson") or "{}")
+                    except (TypeError, ValueError):
+                        mode_config = {}
+                    for key in ("data_version", "md5", "data_type"):
+                        mode_config.pop(key, None)
+                    record["modecfgjson"] = json.dumps(mode_config)
+                self._save_tags()
                 await self._broadcast(json.dumps({"tags": [record]}))
             if event_type == "transfer_complete":
                 await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer complete"}))
@@ -358,7 +388,17 @@ class APServer:
         if command == "clear":
             await self.radio.cancel_pending(mac)
             self.pending_commands.pop(mac, None)
+            self.pending_images.pop(mac, None)
             record["pending"] = 0
+            try:
+                mode_config = json.loads(record.get("modecfgjson") or "{}")
+            except (TypeError, ValueError):
+                mode_config = {}
+            for key in ("data_version", "md5", "data_type"):
+                mode_config.pop(key, None)
+            record["modecfgjson"] = json.dumps(mode_config)
+        elif command == "refresh":
+            await self._refresh_tag(mac, record)
         else:
             commands = {
                 "reboot": (CMD_DO_REBOOT, None),
@@ -369,10 +409,6 @@ class APServer:
                 "ledflash_long": (CMD_DO_LEDFLASH, LONG_LED_PATTERN),
                 "ledflash_stop": (CMD_DO_LEDFLASH, bytes(12)),
             }
-            if command == "refresh":
-                raise web.HTTPNotImplemented(
-                    text="Refresh requires the AP's content queue; image storage and scheduling are not implemented yet"
-                )
             if command not in commands:
                 raise web.HTTPNotImplemented(text=f"Tag command '{command}' is not supported")
             command_id, payload = commands[command]
@@ -382,8 +418,68 @@ class APServer:
             if command == "deepsleep":
                 record["nextcheckin"] = 3216153600
 
+        self._save_tags()
         await self._broadcast(json.dumps({"tags": [record]}))
         return web.json_response({"success": True})
+
+    async def _refresh_tag(self, mac: str, record: dict) -> None:
+        try:
+            digest = bytes.fromhex(str(record.get("hash", "")))
+        except ValueError:
+            digest = b""
+        if len(digest) != 16:
+            raise web.HTTPNotFound(text="No previously delivered image is available to refresh")
+        data_version = int.from_bytes(digest[:8], "little")
+        image_data = self.image_store.get(mac, data_version)
+        if image_data is None:
+            raise web.HTTPNotFound(text="The previously delivered image is no longer stored")
+        try:
+            mode_config = json.loads(record.get("modecfgjson") or "{}")
+        except (TypeError, ValueError):
+            mode_config = {}
+        ttl_min = max(1, self._as_int(mode_config.get("ttl"), 1))
+        data_type = self._as_int(record.get("imgtype"), 0x30)
+        data_type_arg = self._as_int(record.get("lut"), 1) & 0x03
+        await self.radio.set_pending(
+            mac, data_version, len(image_data), data_type, data_type_arg, 0, ttl_min, True
+        )
+        preloaded = await self.radio.send_data(data_version, image_data)
+        self.pending_commands.pop(mac, None)
+        self.pending_images[mac] = {
+            "data_version": data_version,
+            "md5_hex": record["hash"],
+            "data_type": data_type,
+        }
+        record["pending"] = 1
+        record["nextupdate"] = 0
+        if not preloaded:
+            _LOGGER.warning("Refresh for %s will use on-demand block serving", mac)
+
+    async def save_tag_config(self, request):
+        data = await self._request_data(request)
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+        if "alias" in data:
+            record["alias"] = str(data["alias"])[:31] or mac
+        for key in ("contentmode", "rotate", "lut", "invert"):
+            if key in data:
+                target = "contentMode" if key == "contentmode" else key
+                record[target] = self._as_int(data[key], record.get(target, 0))
+        if "modecfgjson" in data:
+            record["modecfgjson"] = str(data["modecfgjson"])
+        record["nextupdate"] = 0
+        self._save_tags()
+        await self._broadcast(json.dumps({"tags": [record]}))
+        return web.Response(text="Ok, saved")
+
+    def _save_tags(self) -> None:
+        temporary = self.tags_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.tags, indent=2), encoding="utf-8")
+        os.replace(temporary, self.tags_path)
 
     async def reboot(self, request):
         raise web.HTTPNotImplemented(text="The current H2 USB protocol has no radio reboot command")
@@ -477,8 +573,14 @@ class APServer:
             "contentMode": content_mode,
             "lut": lut,
             "imgtype": converted.data_type,
-            "modecfgjson": json.dumps({"dither": dither, "ttl": ttl_min}),
+            "modecfgjson": json.dumps({
+                "dither": dither, "ttl": ttl_min,
+                "data_version": converted.data_version,
+                "md5": converted.md5_hex,
+                "data_type": converted.data_type,
+            }),
         })
+        self._save_tags()
         await self._broadcast(json.dumps({"tags": [record]}))
         _LOGGER.info(
             "Queued image for %s: %dx%d, %d bytes, type 0x%02X, version %016X",
