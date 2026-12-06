@@ -9,7 +9,26 @@ from bridge.server import APServer
 class FakeRadio:
     def __init__(self):
         self.connected = asyncio.Event()
+        self.connected.set()
         self.status = {}
+        self.commands = []
+        self.cancelled = []
+
+    async def send_tag_command(self, mac, command, payload=None):
+        self.commands.append((mac, command, payload))
+
+    async def cancel_pending(self, mac):
+        self.cancelled.append(mac)
+
+
+class FormRequest:
+    content_type = "application/x-www-form-urlencoded"
+
+    def __init__(self, values):
+        self.values = values
+
+    async def post(self):
+        return self.values
 
 
 class APServerTests(unittest.IsolatedAsyncioTestCase):
@@ -107,6 +126,47 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Exception):
             await self.server.get_db(SimpleNamespace(query={"pos": "-1"}))
 
+
+
+    async def test_tag_command_uses_radio_command_data(self):
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": "0102030405060708", "kind": 0,
+            "tag_data": {"last_packet_rssi": -50},
+        })
+        response = await self.server.tag_command(
+            FormRequest({"mac": "0102030405060708", "cmd": "reboot"})
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            self.server.radio.commands,
+            [("0102030405060708", 0, None)],
+        )
+
+    async def test_clear_cancels_radio_pending_data(self):
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": "0102030405060708", "kind": 0,
+            "tag_data": {"last_packet_rssi": -50},
+        })
+        response = await self.server.tag_command(
+            FormRequest({"mac": "0102030405060708", "cmd": "clear"})
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.server.radio.cancelled, ["0102030405060708"])
+
+    async def test_led_flash_accepts_exactly_twelve_bytes(self):
+        await self.server.publish_radio_event({
+            "type": "checkin", "mac": "0102030405060708", "kind": 0,
+            "tag_data": {"last_packet_rssi": -50},
+        })
+        pattern = "0102030405060708090a0b0c"
+        response = await self.server.led_flash(
+            SimpleNamespace(query={"mac": "0102030405060708", "pattern": pattern})
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            self.server.radio.commands[-1],
+            ("0102030405060708", 4, bytes.fromhex(pattern)),
+        )
 
 if __name__ == "__main__":
     unittest.main()
