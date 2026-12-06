@@ -372,6 +372,12 @@ class APServer:
             )
         elif event_type == "block_served":
             mac = str(event.get("mac", "")).replace(":", "").upper()
+            firmware_job = self.firmware_updates.get(mac)
+            if firmware_job and firmware_job.get("status") == "queued":
+                firmware_job["status"] = "transferring"
+                firmware_job["last_block_at"] = int(time.time())
+                self._save_firmware_updates()
+                await self._broadcast(json.dumps({"firmware": firmware_job}))
             _LOGGER.debug("Radio served block %s for %s", event.get("block_id"), mac)
             await self._broadcast(json.dumps({
                 "logMsg": f"{mac} block served block {event.get('block_id')}, "
