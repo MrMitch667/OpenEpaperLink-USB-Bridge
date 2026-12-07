@@ -13,6 +13,11 @@ ports:
   8080/tcp: 8080
 ports_description:
   8080/tcp: OpenEPaperLink AP-compatible HTTP and WebSocket API
+ingress: true
+ingress_port: 8080
+ingress_stream: true
+panel_icon: mdi:tag-multiple
+panel_title: OpenEpaperLink
 options:
   device: null
   baudrate: 2000000
