@@ -401,7 +401,8 @@ class APServer:
                     # returning tag proves it rebooted, but not that its image changed.
                     firmware_job["status"] = "returned_same_version"
                     firmware_job["result"] = "Tag checked in after OTA, but reported the same firmware version"
-                firmware_job["completed_at"] = now                self._save_firmware_updates()
+                firmware_job["completed_at"] = now
+                self._save_firmware_updates()
                 _LOGGER.info(
                     "Tag returned after firmware OTA for %s: reported 0x%04X (before 0x%04X)",
                     mac, record["ver"], previous_version & 0xFFFF,
