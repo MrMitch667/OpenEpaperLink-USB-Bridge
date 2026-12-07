@@ -867,10 +867,21 @@ class APServer:
             async with session.get(url) as response:
                 if response.status != 200:
                     raise RuntimeError(f"Firmware server returned HTTP {response.status}")
-                firmware = await response.content.read(TAG_FW_MAX_SIZE + 1)
-                if not response.content.at_eof():
+                if (
+                    response.content_length is not None
+                    and response.content_length > TAG_FW_MAX_SIZE
+                ):
                     raise ValueError("Downloaded firmware exceeds the supported size limit")
-                return firmware
+
+                chunks = []
+                total = 0
+                async for chunk in response.content.iter_chunked(8192):
+                    total += len(chunk)
+                    if total > TAG_FW_MAX_SIZE:
+                        raise ValueError("Downloaded firmware exceeds the supported size limit")
+                    chunks.append(chunk)
+
+                return b"".join(chunks)
 
     async def firmware_fetch(self, request):
         data = await self._request_data(request)
