@@ -817,7 +817,8 @@ class APServer:
         if record is None:
             raise web.HTTPNotFound(text="Tag not found")
         if int(record.get("pending", 0)) > 0:
-            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")        try:
+            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")
+        try:
             self.validate_tag_firmware(firmware)
         except (ValueError, struct.error) as err:
             raise web.HTTPBadRequest(text=str(err)) from err
