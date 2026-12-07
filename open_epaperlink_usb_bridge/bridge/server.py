@@ -410,6 +410,8 @@ class APServer:
                     record["imgtype"] = image["data_type"]
                     record["updatecount"] = int(record.get("updatecount", 0)) + 1
                     record["updatelast"] = int(time.time())
+                    # No further content refresh is scheduled by the USB bridge.
+                    record["nextupdate"] = 3216153600
                 if firmware_job and firmware_job.get("status") in ("queued", "transferring"):
                     if event_type == "transfer_complete":
                         firmware_job["status"] = "transferred"
