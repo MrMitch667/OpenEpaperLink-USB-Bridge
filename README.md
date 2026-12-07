@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current development version: 0.2.9 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.10 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -18,7 +18,7 @@ The bridge runs an AP-style HTTP and WebSocket service on port **8080** and comm
 7. Start the add-on and inspect its log. A successful radio connection should report the H2 MAC, firmware version and cache size.
 8. Add the existing **OpenEPaperLink** integration in Home Assistant. Enter the Home Assistant host address with port `:8080`, for example `192.168.1.20:8080`.
 
-The add-on listens on all container interfaces and publishes TCP port 8080. Do not configure the integration to connect to the ESP32-H2 USB device path; it connects to the bridge over the network.
+The add-on listens on all container interfaces and publishes TCP port 8080. Do not configure the integration to connect to the ESP32-H2 USB device path; it connects to the bridge over the network. The add-on web interface is also available through Home Assistant Ingress: use **Open Web UI** on the add-on page or enable its **OpenEpaperLink** sidebar panel. The existing port 8080 mapping remains available for the OpenEPaperLink integration.
 
 ## What is implemented
 
@@ -35,6 +35,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
 - H2 channel/power/LED configuration and cancel-pending support.
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
+- Home Assistant Ingress web UI, with an add-on **Open Web UI** button and optional sidebar panel.
 - Tag OTA firmware updates through `http://<HA-host>:8080/firmware`: the bridge resolves each discovered tag's `hwType` against the official OpenEPaperLink `tagotaversions.json`, defaults to the latest mapped OTA binary, offers older matching binaries still present upstream, downloads and validates the selected image server-side, and queues it for the tag. Manual binary upload remains available as an advanced fallback.
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
 - Four-chunk DATA_CHUNK window, 240-byte chunk alignment restarted at every 4 KB block boundary, and on-demand DATA_NEEDED block serving.
