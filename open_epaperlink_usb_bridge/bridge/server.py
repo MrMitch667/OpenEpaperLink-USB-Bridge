@@ -127,6 +127,7 @@ class APServer:
             web.get("/sysinfo", self.sysinfo),
             web.get("/get_ap_config", self.get_ap_config),
             web.get("/get_db", self.get_db),
+            web.get("/current/{mac}.raw", self.current_image),
             web.get("/ws", self.websocket),
             web.post("/save_apcfg", self.save_ap_config),
             web.post("/save_cfg", self.save_tag_config),
@@ -227,6 +228,46 @@ class APServer:
 
         continuation = next_position if next_position < len(tags) else 0
         return web.json_response({"tags": page, "continu": continuation})
+
+    async def current_image(self, request):
+        """Return the last image successfully delivered to a tag.
+
+        The stock Home Assistant integration fetches this AP-compatible
+        endpoint and decodes the OEPL image payload into a preview. The
+        record hash is only advanced after transfer_complete, so queued or
+        failed uploads are never exposed as the tag's current display.
+        """
+        mac = str(request.match_info.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+
+        try:
+            digest = bytes.fromhex(str(record.get("hash", "")))
+        except ValueError:
+            digest = b""
+        if len(digest) != 16 or not any(digest):
+            raise web.HTTPNotFound(text="No image has been delivered to this tag")
+
+        # ImageStore keys files by the little-endian first eight bytes of
+        # the MD5 digest, matching the data_version used for radio delivery.
+        data_version = int.from_bytes(digest[:8], "little")
+        image_data = self.image_store.get(mac, data_version)
+        if image_data is None:
+            _LOGGER.warning(
+                "Current image for %s is missing from persistent storage (version %016X)",
+                mac, data_version,
+            )
+            raise web.HTTPNotFound(text="Stored image for this tag is unavailable")
+
+        return web.Response(
+            body=image_data,
+            content_type="application/octet-stream",
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def websocket(self, request):
         ws = web.WebSocketResponse(heartbeat=30)
