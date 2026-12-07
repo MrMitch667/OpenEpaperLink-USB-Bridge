@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current development version: 0.2.6 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.8 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -31,7 +31,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Decoding of STATUS, full and short CHECKIN, DATA_NEEDED, BLOCK_SERVED, transfer and tag-return events.
 - Tag database fields populated from the tag's 21-byte `AvailDataReq`, including hardware type, firmware version, battery, temperature, signal quality, channel and wake-up reason.
 - AP-compatible tag database pagination (`/get_db?pos=...`) and persistent tag inventory.
-- AP-facing HTTP endpoints: `/`, `/sysinfo`, `/get_ap_config`, `/get_db`, `/save_apcfg`, `/save_cfg`, `/tag_cmd`, `/led_flash`, and `/imgupload`.
+- AP-facing HTTP endpoints: `/`, `/sysinfo`, `/get_ap_config`, `/get_db`, `/current/{MAC}.raw`, `/save_apcfg`, `/save_cfg`, `/tag_cmd`, `/led_flash`, and `/imgupload`.
 - AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
 - H2 channel/power/LED configuration and cancel-pending support.
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
@@ -39,6 +39,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
 - Four-chunk DATA_CHUNK window, 240-byte chunk alignment restarted at every 4 KB block boundary, and on-demand DATA_NEEDED block serving.
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
+- AP-compatible `/current/{MAC}.raw` endpoint serving the last successfully delivered image to the Home Assistant image entity; queued images are not reported as current until the tag transfer completes.
 - Reapply saved H2 radio settings after USB reconnects and restore interrupted pending image transfers when the tag checks in again.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
