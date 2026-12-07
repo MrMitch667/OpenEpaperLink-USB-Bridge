@@ -128,6 +128,7 @@ class APServer:
             except (TypeError, ValueError, KeyError):
                 _LOGGER.warning("Ignoring invalid pending image metadata for %s", mac)
         self._restored_pending_images = set(self.pending_images)
+        self._image_retry_tasks: dict[str, asyncio.Task] = {}
         self.websockets: set[web.WebSocketResponse] = set()
         self.app = web.Application(client_max_size=16 * 1024 * 1024)
         self.app.add_routes([
@@ -159,6 +160,9 @@ class APServer:
         task = app.get("status_task")
         if task:
             task.cancel()
+        for retry_task in tuple(self._image_retry_tasks.values()):
+            retry_task.cancel()
+        self._image_retry_tasks.clear()
         for ws in tuple(self.websockets):
             await ws.close()
 
@@ -397,8 +401,7 @@ class APServer:
                     # returning tag proves it rebooted, but not that its image changed.
                     firmware_job["status"] = "returned_same_version"
                     firmware_job["result"] = "Tag checked in after OTA, but reported the same firmware version"
-                firmware_job["completed_at"] = now
-                self._save_firmware_updates()
+                firmware_job["completed_at"] = now                self._save_firmware_updates()
                 _LOGGER.info(
                     "Tag returned after firmware OTA for %s: reported 0x%04X (before 0x%04X)",
                     mac, record["ver"], previous_version & 0xFFFF,
@@ -449,11 +452,27 @@ class APServer:
             _LOGGER.info("Radio reported %s for %s", event_type, mac)
             record = self.tags.get(mac)
             command = self.pending_commands.pop(mac, None)
-            image = self.pending_images.pop(mac, None)
+            # Keep image metadata until a successful transfer is reported.
+            # A timeout is a failed attempt, not completion of the HA update.
+            image = (
+                self.pending_images.pop(mac, None)
+                if event_type == "transfer_complete"
+                else self.pending_images.get(mac)
+            )
             firmware_job = self.firmware_updates.get(mac)
-            self._restored_pending_images.discard(mac)
+            if event_type == "transfer_complete":
+                self._restored_pending_images.discard(mac)
+            elif image is not None:
+                _LOGGER.warning(
+                    "Image transfer timed out for %s (version %016X); keeping it pending for retry",
+                    mac, image["data_version"],
+                )
+                self._schedule_image_retry(mac)
             if record is not None:
-                record["pending"] = max(0, int(record.get("pending", 0)) - 1)
+                # Do not clear the HA pending indicator for a timed-out image.
+                # Commands and firmware retain their existing completion semantics.
+                if event_type == "transfer_complete" or image is None:
+                    record["pending"] = max(0, int(record.get("pending", 0)) - 1)
                 if event_type == "transfer_complete" and command == CMD_DO_DEEPSLEEP:
                     record["nextcheckin"] = 3216153600
                 if event_type == "transfer_complete" and image is not None:
@@ -473,7 +492,7 @@ class APServer:
                         firmware_job["error"] = "Tag did not complete the firmware transfer"
                     self._save_firmware_updates()
                     await self._broadcast(json.dumps({"firmware": firmware_job}))
-                if image is not None:
+                if event_type == "transfer_complete" and image is not None:
                     try:
                         mode_config = json.loads(record.get("modecfgjson") or "{}")
                     except (TypeError, ValueError):
@@ -486,7 +505,7 @@ class APServer:
             if event_type == "transfer_complete":
                 await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer complete"}))
             else:
-                await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer timeout"}))
+                await self._broadcast(json.dumps({"logMsg": f"{mac} reports xfer timeout; image remains pending"}))
         elif event_type == "log":
             _LOGGER.info("Radio: %s", event.get("text", ""))
 
@@ -797,8 +816,7 @@ class APServer:
         if record is None:
             raise web.HTTPNotFound(text="Tag not found")
         if int(record.get("pending", 0)) > 0:
-            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")
-        try:
+            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")        try:
             self.validate_tag_firmware(firmware)
         except (ValueError, struct.error) as err:
             raise web.HTTPBadRequest(text=str(err)) from err
@@ -1095,6 +1113,39 @@ refresh();setInterval(refresh,5000);
             _LOGGER.info("Applied persisted H2 radio configuration")
         except Exception:
             _LOGGER.exception("Could not apply persisted H2 radio configuration")
+
+    def _schedule_image_retry(self, mac: str) -> None:
+        """Retry a timed-out image transfer without clearing HA pending state."""
+        task = self._image_retry_tasks.get(mac)
+        if task is not None and not task.done():
+            return
+        self._image_retry_tasks[mac] = asyncio.create_task(
+            self._retry_pending_image(mac)
+        )
+
+    async def _retry_pending_image(self, mac: str) -> None:
+        try:
+            # Give the radio/tag time to leave the failed transfer before
+            # re-arming it. Subsequent timeouts schedule another attempt.
+            await asyncio.sleep(5)
+            if mac not in self.pending_images:
+                return
+            if not self.radio.connected.is_set():
+                self._restored_pending_images.add(mac)
+                _LOGGER.warning(
+                    "Image retry for %s deferred until the H2 radio reconnects", mac
+                )
+                return
+            _LOGGER.info("Retrying pending image transfer for %s", mac)
+            await self._resend_pending_image(mac)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Unexpected error retrying pending image for %s", mac)
+            self._restored_pending_images.add(mac)
+        finally:
+            if self._image_retry_tasks.get(mac) is asyncio.current_task():
+                self._image_retry_tasks.pop(mac, None)
 
     async def _resend_pending_image(self, mac: str) -> None:
         pending = self.pending_images.get(mac)
