@@ -686,7 +686,7 @@ class APServer:
                     raise RuntimeError(
                         f"Could not fetch OpenEPaperLink tag firmware mapping (HTTP {response.status})"
                     )
-                mapping = await response.json()
+                mapping = await response.json(content_type=None)
 
             files = []
             for page in range(1, 6):

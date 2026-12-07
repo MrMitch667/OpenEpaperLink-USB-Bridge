@@ -1,5 +1,5 @@
 name: OpenEpaperLink USB Bridge
-version: "0.2.11"
+version: "0.2.12"
 slug: open_epaperlink_usb_bridge
 description: USB Serial/JTAG bridge between an ESP32-H2 OpenEPaperLink radio and the existing Home Assistant integration.
 url: https://github.com/MrMitch667/OpenEpaperLink-USB-Bridge
