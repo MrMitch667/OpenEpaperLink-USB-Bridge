@@ -456,6 +456,109 @@ class APServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["_file_sizes"]["firmware"], len(payload))
         self.assertNotIn("_filenames", parsed)
 
+
+    async def test_build_firmware_options_uses_hardware_mapping_and_only_ota_images(self):
+        mapping = [{
+            "41": {"type": "SOL_M3_Uni_ota", "version": "002D", "md5": "0" * 32}
+        }]
+        files = [
+            {"name": "SOL_M3_Uni_ota_0027.bin"},
+            {"name": "SOL_M3_Uni_ota_0029.bin"},
+            {"name": "SOL_M3_Uni_ota_002D.bin"},
+            {"name": "SOL_M3_Uni_full_002D.bin"},
+            {"name": "SOL_M3_Uni_ota_002D.hex"},
+            {"name": "OTHER_ota_002D.bin"},
+        ]
+
+        options = self.server.build_firmware_options(0x41, mapping, files)
+
+        self.assertEqual(options["firmware_type"], "SOL_M3_Uni_ota")
+        self.assertEqual(options["latest_version"], "002D")
+        self.assertEqual(
+            [item["version"] for item in options["versions"]],
+            ["002D", "0029", "0027"],
+        )
+        self.assertTrue(options["versions"][0]["latest"])
+        self.assertFalse(any("full" in item["filename"] for item in options["versions"]))
+
+    async def test_build_firmware_options_supports_mapping_names_without_ota_suffix(self):
+        mapping = [{"00": {"type": "SOL_M2_154_SSD", "version": "0029"}}]
+        files = [
+            {"name": "SOL_M2_154_SSD_0027.bin"},
+            {"name": "SOL_M2_154_SSD_0029.bin"},
+            {"name": "SOL_M2_154_SSD_full_0029.bin"},
+        ]
+
+        options = self.server.build_firmware_options(0x00, mapping, files)
+
+        self.assertEqual(
+            [item["version"] for item in options["versions"]],
+            ["0029", "0027"],
+        )
+
+    async def test_firmware_versions_returns_versions_for_selected_tag_type(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {
+            "mac": mac, "alias": "Kitchen", "hwType": 0x41, "ver": 0x002B,
+        }
+        mapping = [{"41": {"type": "SOL_M3_Uni_ota", "version": "002D"}}]
+        files = [{"name": "SOL_M3_Uni_ota_002B.bin"}, {"name": "SOL_M3_Uni_ota_002D.bin"}]
+
+        async def fake_catalog():
+            return mapping, files
+
+        self.server._fetch_firmware_catalog = fake_catalog
+        response = await self.server.firmware_versions(
+            SimpleNamespace(query={"mac": mac})
+        )
+        result = json.loads(response.text)
+
+        self.assertEqual(result["mac"], mac)
+        self.assertEqual(result["hw_type"], 0x41)
+        self.assertEqual(result["current_version"], 0x002B)
+        self.assertEqual(result["latest_version"], "002D")
+        self.assertEqual(result["versions"][0]["version"], "002D")
+
+    async def test_firmware_fetch_downloads_and_queues_selected_official_version(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 0, "ver": 0x002B, "hwType": 0x41}
+        mapping = [{"41": {"type": "SOL_M3_Uni_ota", "version": "002D"}}]
+        files = [{"name": "SOL_M3_Uni_ota_002B.bin"}, {"name": "SOL_M3_Uni_ota_002D.bin"}]
+
+        async def fake_catalog():
+            return mapping, files
+
+        async def fake_download(url):
+            self.assertTrue(url.endswith("/SOL_M3_Uni_ota_002B.bin"))
+            return self.make_nrf52811_ota_image()
+
+        self.server._fetch_firmware_catalog = fake_catalog
+        self.server._download_upstream_firmware = fake_download
+        response = await self.server.firmware_fetch(
+            FormRequest({"mac": mac, "version": "002B"})
+        )
+        result = json.loads(response.text)
+
+        self.assertEqual(response.status, 202)
+        self.assertEqual(result["update"]["filename"], "SOL_M3_Uni_ota_002B.bin")
+        self.assertEqual(self.server.radio.pending[0][3], 0x03)
+        self.assertEqual(self.server.firmware_updates[mac]["status"], "queued")
+
+    async def test_firmware_fetch_rejects_version_not_for_selected_tag(self):
+        mac = "0102030405060708"
+        self.server.tags[mac] = {"mac": mac, "pending": 0, "ver": 0x002B, "hwType": 0x41}
+
+        async def fake_catalog():
+            return (
+                [{"41": {"type": "SOL_M3_Uni_ota", "version": "002D"}}],
+                [{"name": "SOL_M3_Uni_ota_002D.bin"}],
+            )
+
+        self.server._fetch_firmware_catalog = fake_catalog
+        with self.assertRaises(Exception) as context:
+            await self.server.firmware_fetch(FormRequest({"mac": mac, "version": "FFFF"}))
+        self.assertEqual(context.exception.status, 400)
+
     async def test_firmware_upload_queues_nrf52811_ota_data_type(self):
         mac = "0102030405060708"
         await self.server.publish_radio_event({

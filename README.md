@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current development version: 0.2.8 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.9 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -35,7 +35,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
 - H2 channel/power/LED configuration and cancel-pending support.
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
-- Individual nRF52811 Newton M3 OTA firmware updates through `http://<HA-host>:8080/firmware`, including browser-side file-size checks, raw-binary download link, multipart upload diagnostics, application-vector validation, per-tag queueing, persistent transfer storage, reconnect recovery and version-based completion reporting.
+- Tag OTA firmware updates through `http://<HA-host>:8080/firmware`: the bridge resolves each discovered tag's `hwType` against the official OpenEPaperLink `tagotaversions.json`, defaults to the latest mapped OTA binary, offers older matching binaries still present upstream, downloads and validates the selected image server-side, and queues it for the tag. Manual binary upload remains available as an advanced fallback.
 - Multipart JPEG upload, OEPL image conversion, pending scheduling and DATA_CHUNK transfer.
 - Four-chunk DATA_CHUNK window, 240-byte chunk alignment restarted at every 4 KB block boundary, and on-demand DATA_NEEDED block serving.
 - Persistent prepared-image storage under the add-on's `/data/images` directory and persistent AP/tag configuration.
@@ -52,7 +52,7 @@ This release is still an integration-development build:
 - `/reboot` for the AP is not implemented because protocol v2 currently has no H2 radio reset command. Tag reboot is supported separately through `/tag_cmd`.
 - AP configuration keys are persisted and exposed to the integration. Only settings supported by the H2 radio (channel, transmit power, lock and LED brightness) are applied to the radio; Wi-Fi, TFT, sub-GHz and other S3/C6-specific options have no effect.
 - Full compatibility with every entity and service in the existing integration has not been demonstrated.
-- Tag OTA currently accepts application-only nRF52811 images such as `Newton_M3_Universal-ota.bin`. It validates the nRF52811 application vectors and rejects full-flash images such as `Newton_M3_Universal-full-flash.bin`. Upload one tag at a time and verify the tag reports its new firmware version after reboot.
+- Tag OTA uses the official hardware-type-to-firmware mapping from OpenEPaperLink. The updater only offers versioned `.bin` files matching the selected tag's mapped firmware type and validates the downloaded image before queueing. The advanced manual upload path retains the nRF52811 application-vector checks and rejects full-flash images. Upload one tag at a time and verify the tag reports its new firmware version after reboot.
 - OTA transfer is queued until the tag checks in; it is not an immediate push. The status changes to `completed` when the tag reports a different firmware version after reboot. If it returns with the same version, status is `returned_same_version`: the tag came back, but the bridge cannot prove that the running image changed.
 
 Unsupported operations return an explicit HTTP error instead of silently reporting success.

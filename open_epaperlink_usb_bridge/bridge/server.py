@@ -7,9 +7,11 @@ import html
 import json
 import logging
 import os
+import re
 import struct
 import time
 from pathlib import Path
+import aiohttp
 from aiohttp import web, WSMsgType
 
 from . import protocol as p
@@ -31,6 +33,10 @@ TAG_FW_MIN_SIZE = 8192
 TAG_FW_MAX_SIZE = 196608 - TAG_FW_APP_START
 TAG_FW_RAM_START = 0x20000000
 TAG_FW_RAM_END = 0x20006000
+TAG_FW_MAPPING_URL = "https://raw.githubusercontent.com/OpenEPaperLink/OpenEPaperLink/master/binaries/Tag/tagotaversions.json"
+TAG_FW_FILES_URL = "https://api.github.com/repos/OpenEPaperLink/OpenEPaperLink/contents/binaries/Tag?ref=master&per_page=100"
+TAG_FW_RAW_BASE_URL = "https://raw.githubusercontent.com/OpenEPaperLink/OpenEPaperLink/master/binaries/Tag"
+TAG_FW_CATALOG_CACHE_SECONDS = 600
 
 DEFAULT_LED_PATTERN = bytes((0x81, 0x3C, 0x13, 10, 0xE4, 0x53, 10, 0x03, 0xA3, 10, 2, 0))
 LONG_LED_PATTERN = bytes((0x11, 0xE4, 0x33, 50, 0, 0, 0, 0, 0, 0, 60, 0))
@@ -84,6 +90,8 @@ class APServer:
             pass
         except (OSError, ValueError):
             _LOGGER.exception("Could not load persisted AP configuration")
+        self._firmware_catalog_cache = None
+        self._firmware_catalog_cache_at = 0.0
         self.firmware_updates_path = self.data_dir / "firmware_updates.json"
         try:
             loaded_updates = json.loads(self.firmware_updates_path.read_text(encoding="utf-8"))
@@ -136,7 +144,9 @@ class APServer:
             web.post("/imgupload", self.image_upload),
             web.get("/led_flash", self.led_flash),
             web.get("/firmware", self.firmware_page),
+            web.get("/firmware/versions", self.firmware_versions),
             web.get("/firmware/status", self.firmware_status),
+            web.post("/firmware/fetch", self.firmware_fetch),
             web.post("/firmware/update", self.firmware_upload),
         ])
         self.app.on_startup.append(self._startup)
@@ -659,78 +669,130 @@ class APServer:
         if not (reset_handler & 1) or not TAG_FW_APP_START <= reset_address < TAG_FW_APP_START + len(data):
             raise ValueError("Invalid nRF52811 application reset vector; select the -ota.bin file")
 
-    async def firmware_page(self, request):
-        options = []
-        for mac, record in sorted(self.tags.items()):
-            label = f"{record.get('alias') or mac} — {mac} — HW 0x{self._as_int(record.get('hwType'), 0):02X} — FW 0x{self._as_int(record.get('ver'), 0):04X}"
-            options.append(f'<option value="{html.escape(mac, quote=True)}">{html.escape(label)}</option>')
-        if not options:
-            options.append('<option value="">No tags discovered yet</option>')
-        page = """<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenEPaperLink tag firmware update</title>
-<style>body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}label{display:block;margin:1rem 0 .35rem}input,select,button{font:inherit;padding:.65rem;max-width:100%}button{cursor:pointer;margin-top:1rem}fieldset{margin-top:1rem}pre{white-space:pre-wrap;background:#f3f3f3;padding:1rem;border-radius:6px}small{color:#555}</style>
-<h1>Tag firmware update</h1>
-<p>Upload an application-only OTA firmware image for one nRF52811 Newton M3 tag. The tag receives it at its next check-in. Download the official <a href="https://raw.githubusercontent.com/OpenEPaperLink/Tag_FW_nRF52811/main/tag_fw/Newton_M3_Universal-ota.bin" target="_blank" rel="noopener">Newton_M3_Universal-ota.bin</a> (raw binary).</p>
-<form id="update"><label for="mac">Target tag</label><select id="mac" name="mac" required>__OPTIONS__</select>
-<label for="firmware">Firmware file</label><input id="firmware" name="firmware" type="file" accept=".bin,application/octet-stream" required>
-<small id="fileinfo">Select an OTA .bin file (expected size: 8,192–180,224 bytes).</small>
-<fieldset><label><input type="checkbox" required> I selected the matching nRF52811 <code>-ota.bin</code> application image, not a <code>-full-flash.bin</code> image.</label></fieldset>
-<button id="submit" type="submit">Queue firmware update</button></form><pre id="result">Ready.</pre><h2>Update status</h2><pre id="status">Loading…</pre>
-<script>
-const form=document.querySelector('#update'),file=document.querySelector('#firmware'),fileinfo=document.querySelector('#fileinfo'),submit=document.querySelector('#submit'),result=document.querySelector('#result'),status=document.querySelector('#status');
-const minSize=8192,maxSize=180224;
-const query=new URLSearchParams(location.search);
-const requestedMac=query.get('mac');
-if(requestedMac&&Array.from(form.elements.mac.options).some(option=>option.value===requestedMac))form.elements.mac.value=requestedMac;
-const requestedFirmware=query.get('firmware');
-if(requestedFirmware)fileinfo.textContent='Requested firmware: '+requestedFirmware+'. Select the downloaded file below; browsers do not allow pages to prefill file inputs.';
-function describeFile(){const f=file.files&&file.files[0];if(!f){fileinfo.textContent='Select an OTA .bin file (expected size: 8,192–180,224 bytes).';return}fileinfo.textContent=f.name+' — '+f.size.toLocaleString()+' bytes'+(f.size<minSize||f.size>maxSize?' — INVALID SIZE':' — size OK');}
-file.addEventListener('change',describeFile);
-async function refresh(){try{const r=await fetch('/firmware/status');status.textContent=JSON.stringify(await r.json(),null,2)}catch(e){status.textContent=String(e)}}
-form.addEventListener('submit',async e=>{e.preventDefault();const f=file.files&&file.files[0];if(!f){result.textContent='Select a firmware file first.';return}if(f.size<minSize||f.size>maxSize){result.textContent='File size is '+f.size+' bytes; expected '+minSize+'–'+maxSize+' bytes. No upload was sent.';return}const fd=new FormData(form);fd.append('confirm','yes');submit.disabled=true;result.textContent='Uploading '+f.name+' ('+f.size+' bytes)…';try{const r=await fetch('/firmware/update',{method:'POST',body:fd});const t=await r.text();result.textContent='HTTP '+r.status+': '+t;if(!r.ok)return;form.reset();describeFile();await refresh()}catch(err){result.textContent='Upload failed: '+err}finally{submit.disabled=false}});
-refresh();setInterval(refresh,5000);
-</script>
-</html>""".replace("__OPTIONS__", "".join(options))
-        return web.Response(text=page, content_type="text/html")
+    async def _fetch_firmware_catalog(self):
+        """Fetch the upstream tag-type mapping and available tag firmware binaries."""
+        now = asyncio.get_running_loop().time()
+        if (
+            self._firmware_catalog_cache is not None
+            and now - self._firmware_catalog_cache_at < TAG_FW_CATALOG_CACHE_SECONDS
+        ):
+            return self._firmware_catalog_cache
 
-    async def firmware_status(self, request):
-        return web.json_response({
-            "radio_connected": self.radio.connected.is_set(),
-            "updates": self.firmware_updates,
-        })
+        timeout = aiohttp.ClientTimeout(total=20)
+        headers = {"User-Agent": "OpenEpaperLink-USB-Bridge"}
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.get(TAG_FW_MAPPING_URL) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Could not fetch OpenEPaperLink tag firmware mapping (HTTP {response.status})"
+                    )
+                mapping = await response.json()
 
-    async def firmware_upload(self, request):
-        if not self.radio.connected.is_set():
-            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
-        data = await self._request_data(request)
-        files = data.pop("_files", {})
-        filenames = data.pop("_filenames", {})
-        file_sizes = data.pop("_file_sizes", {})
-        firmware = files.get("firmware")
-        firmware_field = "firmware"
-        if firmware is None:
-            firmware = files.get("file")
-            firmware_field = "file"
-        if firmware is None:
-            _LOGGER.warning(
-                "Firmware upload contained no firmware file (fields=%s, file_fields=%s)",
-                sorted(data.keys()), sorted(files.keys()),
-            )
-            raise web.HTTPBadRequest(
-                text="No firmware file was received. Select the .bin file again and retry."
-            )
-        received_size = len(firmware)
-        filename = str(filenames.get(firmware_field) or "unnamed firmware file")[:128]
-        _LOGGER.info(
-            "Received firmware upload: field=%s filename=%r size=%d bytes content_type=%s",
-            firmware_field, filename, received_size, request.content_type,
+            files = []
+            for page in range(1, 6):
+                async with session.get(f"{TAG_FW_FILES_URL}&page={page}") as response:
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Could not list OpenEPaperLink tag firmware files (HTTP {response.status})"
+                        )
+                    page_files = await response.json()
+                if not isinstance(page_files, list):
+                    raise RuntimeError("OpenEPaperLink returned an invalid firmware file list")
+                files.extend(page_files)
+                if len(page_files) < 100:
+                    break
+
+        if not isinstance(mapping, list):
+            raise RuntimeError("OpenEPaperLink returned an invalid tag firmware mapping")
+        catalog = (mapping, files)
+        self._firmware_catalog_cache = catalog
+        self._firmware_catalog_cache_at = now
+        return catalog
+
+    @staticmethod
+    def build_firmware_options(hw_type: int, mapping, files) -> dict:
+        """Resolve the AP's official OTA mapping to available versioned .bin files."""
+        key = f"{hw_type & 0xFF:02X}"
+        tag_mapping = next(
+            (entry[key] for entry in mapping if isinstance(entry, dict) and key in entry),
+            None,
         )
-        if str(data.get("confirm", "")).lower() not in ("yes", "true", "1", "on"):
-            raise web.HTTPBadRequest(text="Explicit firmware compatibility confirmation is required")
-        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if not isinstance(tag_mapping, dict):
+            raise ValueError(f"No official OTA firmware mapping exists for hardware type 0x{key}")
+
+        firmware_type = str(tag_mapping.get("type", ""))
+        latest_version = str(tag_mapping.get("version", "")).upper()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", firmware_type):
+            raise ValueError(
+                f"Hardware type 0x{key} does not have a supported application OTA image"
+            )
+        if not re.fullmatch(r"[0-9A-Fa-f]+", latest_version):
+            raise ValueError(f"OpenEPaperLink has no valid latest firmware version for type 0x{key}")
+
+        prefix = firmware_type + "_"
+        versions = {}
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            filename = str(item.get("name", ""))
+            if not filename.startswith(prefix) or not filename.lower().endswith(".bin"):
+                continue
+            version = filename[len(prefix):-4].upper()
+            if not re.fullmatch(r"[0-9A-F]+", version):
+                continue
+            versions[version] = {
+                "version": version,
+                "filename": filename,
+                "url": f"{TAG_FW_RAW_BASE_URL}/{filename}",
+                "latest": version == latest_version,
+            }
+
+        if latest_version not in versions:
+            raise ValueError(
+                f"Latest mapped firmware {firmware_type}_{latest_version}.bin is not available upstream"
+            )
+
+        ordered = sorted(
+            versions.values(),
+            key=lambda item: (item["version"] != latest_version, -int(item["version"], 16)),
+        )
+        return {
+            "hw_type": hw_type,
+            "firmware_type": firmware_type,
+            "latest_version": latest_version,
+            "versions": ordered,
+        }
+
+    async def _firmware_options_for_tag(self, mac: str) -> dict:
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+        hw_type = self._as_int(record.get("hwType"), 0)
+        try:
+            mapping, files = await self._fetch_firmware_catalog()
+            options = self.build_firmware_options(hw_type, mapping, files)
+        except ValueError as err:
+            raise web.HTTPNotImplemented(text=str(err)) from err
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as err:
+            _LOGGER.exception("Could not load upstream tag firmware catalog")
+            raise web.HTTPBadGateway(text=f"Could not load OpenEPaperLink firmware catalog: {err}") from err
+
+        options.update({
+            "mac": mac,
+            "alias": record.get("alias") or mac,
+            "current_version": self._as_int(record.get("ver"), 0),
+        })
+        return options
+
+    async def firmware_versions(self, request):
+        mac = str(request.query.get("mac", "")).replace(":", "").replace("-", "").upper()
         if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
             raise web.HTTPBadRequest(text="Invalid tag MAC")
+        return web.json_response(await self._firmware_options_for_tag(mac))
+
+    async def _queue_tag_firmware(self, mac: str, firmware: bytes, filename: str):
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
         record = self.tags.get(mac)
         if record is None:
             raise web.HTTPNotFound(text="Tag not found")
@@ -743,7 +805,7 @@ refresh();setInterval(refresh,5000);
 
         digest = hashlib.md5(firmware).digest()
         data_version = int.from_bytes(digest[:8], "little")
-        filename = str(filenames.get(firmware_field) or "uploaded-nrf52811-ota.bin")[:128]
+        filename = str(filename or "downloaded-tag-ota.bin")[:128]
         self.image_store.save(mac, data_version, firmware)
         try:
             await self.radio.set_pending(mac, data_version, len(firmware), DATATYPE_FW_UPDATE, 0, 0, 10, True)
@@ -772,8 +834,136 @@ refresh();setInterval(refresh,5000);
         await self._broadcast(json.dumps({"tags": [record], "firmware": job}))
         if not preloaded:
             _LOGGER.warning("Firmware for %s exceeds available radio cache; blocks will be served on demand", mac)
-        _LOGGER.info("Queued nRF52811 OTA firmware for %s (%d bytes, MD5 %s)", mac, len(firmware), digest.hex())
+        _LOGGER.info(
+            "Queued tag OTA firmware %s for %s (%d bytes, MD5 %s)",
+            filename, mac, len(firmware), digest.hex(),
+        )
         return web.json_response({"success": True, "update": job}, status=202)
+
+    async def _download_upstream_firmware(self, url: str) -> bytes:
+        timeout = aiohttp.ClientTimeout(total=30)
+        headers = {"User-Agent": "OpenEpaperLink-USB-Bridge"}
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.get(url) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Firmware server returned HTTP {response.status}")
+                firmware = await response.content.read(TAG_FW_MAX_SIZE + 1)
+                if not response.content.at_eof():
+                    raise ValueError("Downloaded firmware exceeds the supported size limit")
+                return firmware
+
+    async def firmware_fetch(self, request):
+        data = await self._request_data(request)
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        version = str(data.get("version", "")).upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        if not re.fullmatch(r"[0-9A-F]+", version):
+            raise web.HTTPBadRequest(text="Invalid firmware version")
+        record = self.tags.get(mac)
+        if record is None:
+            raise web.HTTPNotFound(text="Tag not found")
+        if not self.radio.connected.is_set():
+            raise web.HTTPServiceUnavailable(text="H2 radio is not connected")
+        if int(record.get("pending", 0)) > 0:
+            raise web.HTTPConflict(text="The tag already has a pending transfer; clear or complete it first")
+
+        options = await self._firmware_options_for_tag(mac)
+        selected = next(
+            (item for item in options["versions"] if item["version"] == version),
+            None,
+        )
+        if selected is None:
+            raise web.HTTPBadRequest(text="That firmware version is not available for the selected tag type")
+
+        try:
+            firmware = await self._download_upstream_firmware(selected["url"])
+        except ValueError as err:
+            raise web.HTTPBadRequest(text=str(err)) from err
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as err:
+            _LOGGER.exception("Could not download upstream tag firmware %s", selected["filename"])
+            raise web.HTTPBadGateway(text=f"Firmware download failed: {err}") from err
+
+        _LOGGER.info(
+            "Downloaded upstream tag OTA %s for %s (hardware type 0x%02X, %d bytes)",
+            selected["filename"], mac, options["hw_type"], len(firmware),
+        )
+        return await self._queue_tag_firmware(mac, firmware, selected["filename"])
+
+    async def firmware_page(self, request):
+        options = []
+        for mac, record in sorted(self.tags.items()):
+            label = f"{record.get('alias') or mac} — {mac} — HW 0x{self._as_int(record.get('hwType'), 0):02X} — FW 0x{self._as_int(record.get('ver'), 0):04X}"
+            options.append(f'<option value="{html.escape(mac, quote=True)}">{html.escape(label)}</option>')
+        if not options:
+            options.append('<option value="">No tags discovered yet</option>')
+        page = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenEPaperLink tag firmware update</title>
+<style>body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}label{display:block;margin:1rem 0 .35rem}input,select,button{font:inherit;padding:.65rem;max-width:100%}button{cursor:pointer;margin-top:1rem}fieldset{margin-top:1rem}pre{white-space:pre-wrap;background:#f3f3f3;padding:1rem;border-radius:6px}small{color:#555}</style>
+<h1>Tag firmware update</h1>
+<p>Choose a discovered tag. The updater looks up its hardware type in the official OpenEPaperLink OTA mapping, selects the latest compatible application image by default, and lets you choose an older available version if needed. The firmware is downloaded by the bridge and validated before it is queued.</p>
+<form id="update"><label for="mac">Target tag</label><select id="mac" name="mac" required>__OPTIONS__</select>
+<label for="version">Firmware version</label><select id="version" name="version" required disabled><option value="">Select a tag first</option></select>
+<small id="fileinfo">Select a tag to load compatible OTA versions from OpenEPaperLink.</small>
+<button id="submit" type="submit" disabled>Fetch and queue firmware</button></form>
+<details><summary>Manual firmware upload (advanced)</summary>
+<form id="manual"><label for="firmware">Firmware file</label><input id="firmware" name="firmware" type="file" accept=".bin,application/octet-stream" required>
+<small id="manualinfo">Application-only nRF52811 OTA binary; full-flash images are rejected.</small>
+<label><input type="checkbox" required> I confirmed this is an application-only OTA image compatible with the selected tag.</label>
+<button type="submit">Upload selected file</button></form></details>
+<pre id="result">Ready.</pre><h2>Update status</h2><pre id="status">Loading…</pre>
+<script>
+const form=document.querySelector('#update'),manual=document.querySelector('#manual'),macSelect=document.querySelector('#mac'),versionSelect=document.querySelector('#version'),submit=document.querySelector('#submit'),fileinfo=document.querySelector('#fileinfo'),result=document.querySelector('#result'),status=document.querySelector('#status'),file=document.querySelector('#firmware');
+const query=new URLSearchParams(location.search);
+const requestedMac=query.get('mac');
+let catalog=null;
+async function loadVersions(){const mac=macSelect.value;versionSelect.disabled=true;submit.disabled=true;versionSelect.innerHTML='<option value="">Loading compatible versions…</option>';fileinfo.textContent='Checking the official OpenEPaperLink firmware mapping…';catalog=null;if(!mac){versionSelect.innerHTML='<option value="">Select a tag first</option>';fileinfo.textContent='Select a tag to load compatible OTA versions.';return}try{const response=await fetch('/firmware/versions?mac='+encodeURIComponent(mac));const data=await response.json();if(!response.ok)throw new Error(data.error||data.message||JSON.stringify(data));catalog=data;versionSelect.innerHTML='';for(const item of data.versions){const option=document.createElement('option');option.value=item.version;option.textContent='0x'+item.version+(item.latest?' — latest':'');versionSelect.appendChild(option)}versionSelect.value=data.latest_version;versionSelect.disabled=false;submit.disabled=false;fileinfo.textContent=data.alias+' — HW 0x'+data.hw_type.toString(16).toUpperCase().padStart(2,'0')+' — installed FW 0x'+data.current_version.toString(16).toUpperCase().padStart(4,'0')+'. Latest compatible: '+data.firmware_type+' '+data.latest_version+'. '+data.versions.length+' version(s) available.';}catch(error){versionSelect.innerHTML='<option value="">No compatible firmware available</option>';fileinfo.textContent=String(error);result.textContent='Could not load firmware versions: '+error;}}
+macSelect.addEventListener('change',loadVersions);versionSelect.addEventListener('change',()=>{if(catalog){const selected=catalog.versions.find(item=>item.version===versionSelect.value);if(selected)fileinfo.textContent=selected.filename+(selected.latest?' (latest)':' (older version)');}});
+form.addEventListener('submit',async event=>{event.preventDefault();if(!catalog||!versionSelect.value)return;submit.disabled=true;result.textContent='Downloading '+versionSelect.value+' for '+macSelect.value+' and validating the image…';try{const body=new URLSearchParams({mac:macSelect.value,version:versionSelect.value});const response=await fetch('/firmware/fetch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const text=await response.text();result.textContent='HTTP '+response.status+': '+text;if(response.ok)await refresh();}catch(error){result.textContent='Firmware update failed: '+error;}finally{submit.disabled=false;}});
+manual.addEventListener('submit',async event=>{event.preventDefault();const selected=file.files&&file.files[0];if(!selected){result.textContent='Select a firmware file first.';return}const body=new FormData(manual);body.append('mac',macSelect.value);body.append('confirm','yes');result.textContent='Uploading '+selected.name+'…';try{const response=await fetch('/firmware/update',{method:'POST',body});const text=await response.text();result.textContent='HTTP '+response.status+': '+text;if(response.ok){manual.reset();await refresh();}}catch(error){result.textContent='Upload failed: '+error;}});
+async function refresh(){try{const response=await fetch('/firmware/status');status.textContent=JSON.stringify(await response.json(),null,2)}catch(error){status.textContent=String(error)}}
+if(requestedMac&&Array.from(macSelect.options).some(option=>option.value===requestedMac))macSelect.value=requestedMac;
+if(macSelect.value)loadVersions();
+refresh();setInterval(refresh,5000);
+</script>
+</html>""".replace("__OPTIONS__", "".join(options))
+        return web.Response(text=page, content_type="text/html")
+
+    async def firmware_status(self, request):
+        return web.json_response({
+            "radio_connected": self.radio.connected.is_set(),
+            "updates": self.firmware_updates,
+        })
+
+    async def firmware_upload(self, request):
+        data = await self._request_data(request)
+        files = data.pop("_files", {})
+        filenames = data.pop("_filenames", {})
+        firmware = files.get("firmware")
+        firmware_field = "firmware"
+        if firmware is None:
+            firmware = files.get("file")
+            firmware_field = "file"
+        if firmware is None:
+            _LOGGER.warning(
+                "Firmware upload contained no firmware file (fields=%s, file_fields=%s)",
+                sorted(data.keys()), sorted(files.keys()),
+            )
+            raise web.HTTPBadRequest(
+                text="No firmware file was received. Select the .bin file again and retry."
+            )
+        filename = str(filenames.get(firmware_field) or "uploaded-tag-ota.bin")[:128]
+        _LOGGER.info(
+            "Received firmware upload: field=%s filename=%r size=%d bytes content_type=%s",
+            firmware_field, filename, len(firmware), request.content_type,
+        )
+        if str(data.get("confirm", "")).lower() not in ("yes", "true", "1", "on"):
+            raise web.HTTPBadRequest(text="Explicit firmware compatibility confirmation is required")
+        mac = str(data.get("mac", "")).replace(":", "").replace("-", "").upper()
+        if len(mac) != 16 or any(char not in "0123456789ABCDEF" for char in mac):
+            raise web.HTTPBadRequest(text="Invalid tag MAC")
+        return await self._queue_tag_firmware(mac, firmware, filename)
 
     async def reboot(self, request):
         raise web.HTTPNotImplemented(text="The current H2 USB protocol has no radio reboot command")
