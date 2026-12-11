@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.18
+
+- Return the H2 radio's hardware MAC address from `/get_wifi_config` so newer versions of the official Home Assistant integration can identify the AP-compatible bridge. Wi-Fi-specific fields remain empty because the ESP32-H2 has no Wi-Fi interface.
+
 ## 0.2.17
 
 - Add the AP-compatible `/get_wifi_config` endpoint required by newer versions of the official Home Assistant integration. Return empty Wi-Fi fields because the ESP32-H2 USB bridge has no Wi-Fi interface.
