@@ -210,6 +210,7 @@ class APServer:
         setup, so return empty values rather than a 404 or fabricated
         network credentials.
         """
+        radio_mac = self.radio.radio_info.get("mac", "") if self.radio.connected.is_set() else ""
         return web.json_response({
             "ssid": "",
             "pw": "",
@@ -217,7 +218,7 @@ class APServer:
             "mask": "",
             "gw": "",
             "dns": "",
-            "mac": "",
+            "mac": radio_mac,
         })
 
     async def get_db(self, request):
