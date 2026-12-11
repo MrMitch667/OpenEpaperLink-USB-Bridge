@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17
+
+- Add the AP-compatible `/get_wifi_config` endpoint required by newer versions of the official Home Assistant integration. Return empty Wi-Fi fields because the ESP32-H2 USB bridge has no Wi-Fi interface.
+
 ## 0.2.16
 
 - Fix upstream tag OTA downloads being incorrectly rejected when the HTTP response stream had not reached EOF after a bounded read.
