@@ -135,6 +135,7 @@ class APServer:
             web.get("/", self.root),
             web.get("/sysinfo", self.sysinfo),
             web.get("/get_ap_config", self.get_ap_config),
+            web.get("/get_wifi_config", self.get_wifi_config),
             web.get("/get_db", self.get_db),
             web.get("/current/{mac}.raw", self.current_image),
             web.get("/ws", self.websocket),
@@ -200,6 +201,24 @@ class APServer:
             "apstate": "1" if self.radio.connected.is_set() else "0",
         })
         return web.json_response(config)
+
+    async def get_wifi_config(self, request):
+        """Return the standard AP Wi-Fi configuration shape.
+
+        The USB bridge uses an ESP32-H2, which has no Wi-Fi interface. The
+        official HA integration nevertheless probes this endpoint during AP
+        setup, so return empty values rather than a 404 or fabricated
+        network credentials.
+        """
+        return web.json_response({
+            "ssid": "",
+            "pw": "",
+            "ip": "",
+            "mask": "",
+            "gw": "",
+            "dns": "",
+            "mac": "",
+        })
 
     async def get_db(self, request):
         """Return a single tag or an AP-compatible page of the tag database."""
