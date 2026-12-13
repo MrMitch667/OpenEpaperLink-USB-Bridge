@@ -138,9 +138,14 @@ class APServer:
             web.get("/get_wifi_config", self.get_wifi_config),
             web.get("/get_db", self.get_db),
             web.get("/current/{mac}.raw", self.current_image),
+            web.get("/tagtypes/{filename}", self.tag_type),
+            web.get("/get_ssid_list", self.get_ssid_list),
+            web.get("/backup_db", self.backup_db),
             web.get("/ws", self.websocket),
             web.post("/save_apcfg", self.save_ap_config),
             web.post("/save_cfg", self.save_tag_config),
+            web.post("/save_wifi_config", self.save_wifi_config),
+            web.post("/restore_db", self.restore_db),
             web.post("/tag_cmd", self.tag_command),
             web.post("/reboot", self.reboot),
             web.post("/imgupload", self.image_upload),
@@ -1314,6 +1319,112 @@ refresh();setInterval(refresh,5000);
             return int(value)
         except (TypeError, ValueError):
             return default
+
+    async def tag_type(self, request):
+        """Serve the same tag-type JSON files as the official AP.
+
+        py-oepl requests /tagtypes/{HWTYPE}.json and expects the AP to be the
+        source of truth. The H2 has no local web filesystem, so cache the
+        official definitions persistently and serve them with AP semantics.
+        """
+        filename = str(request.match_info.get("filename", ""))
+        if not re.fullmatch(r"[0-9A-Fa-f]{2,4}\\.json", filename):
+            raise web.HTTPBadRequest(text="Invalid tag type filename")
+
+        cache_dir = self.data_dir / "tagtypes"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached = cache_dir / filename.upper()
+        if cached.is_file():
+            return web.Response(
+                body=cached.read_bytes(),
+                content_type="application/json",
+                headers={"Cache-Control": "public, max-age=300"},
+            )
+
+        url = (
+            "https://raw.githubusercontent.com/OpenEPaperLink/"
+            f"OpenEPaperLink/master/resources/tagtypes/{filename.upper()}"
+        )
+        try:
+            timeout = aiohttp.ClientTimeout(total=10)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url) as response:
+                    if response.status == 404:
+                        raise web.HTTPNotFound(text=f"No tag type definition for {filename}")
+                    response.raise_for_status()
+                    payload = await response.read()
+            # Do not cache arbitrary upstream content as a tag definition.
+            parsed = json.loads(payload)
+            if not isinstance(parsed, dict) or not {"width", "height"} <= parsed.keys():
+                raise ValueError("Invalid tag type definition")
+            cached.write_bytes(payload)
+            return web.Response(
+                body=payload,
+                content_type="application/json",
+                headers={"Cache-Control": "public, max-age=300"},
+            )
+        except web.HTTPException:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError) as err:
+            _LOGGER.warning("Could not load tag type %s from upstream: %s", filename, err)
+            raise web.HTTPBadGateway(text="Could not load tag type definition") from err
+
+    async def get_ssid_list(self, request):
+        """Return the official response shape; ESP32-H2 has no Wi-Fi scanner."""
+        return web.json_response({"scanstatus": -2, "networks": []})
+
+    async def save_wifi_config(self, request):
+        """Keep the official path explicit while reporting the H2 limitation."""
+        raise web.HTTPNotImplemented(
+            text="The ESP32-H2 USB bridge has no Wi-Fi interface; configure networking on the Home Assistant host"
+        )
+
+    async def backup_db(self, request):
+        """Download the persistent tag database in the AP backup format."""
+        payload = json.dumps(self.tags, indent=2).encode("utf-8")
+        return web.Response(
+            body=payload,
+            content_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="tagDB.json"'},
+        )
+
+    async def restore_db(self, request):
+        """Restore tag records from an AP-compatible JSON database backup."""
+        parsed = await self._request_data(request)
+        payload = parsed.get("_files", {}).get("file") or parsed.get("_files", {}).get("json")
+        if payload is None:
+            raw = await request.read()
+            payload = raw if raw else None
+        if not payload:
+            raise web.HTTPBadRequest(text="No tag database JSON file supplied")
+        try:
+            restored = json.loads(payload)
+        except (TypeError, ValueError) as err:
+            raise web.HTTPBadRequest(text="Invalid tag database JSON") from err
+        if isinstance(restored, dict) and isinstance(restored.get("tags"), list):
+            records = restored["tags"]
+        elif isinstance(restored, dict):
+            records = list(restored.values())
+        elif isinstance(restored, list):
+            records = restored
+        else:
+            raise web.HTTPBadRequest(text="Unsupported tag database format")
+
+        validated = {}
+        for record in records:
+            if not isinstance(record, dict):
+                raise web.HTTPBadRequest(text="Invalid tag database record")
+            mac = str(record.get("mac", "")).replace(":", "").replace("-", "").upper()
+            if not re.fullmatch(r"[0-9A-F]{16}", mac):
+                raise web.HTTPBadRequest(text="Invalid tag MAC in database")
+            record = dict(record)
+            record["mac"] = mac
+            validated[mac] = record
+
+        self.tags.update(validated)
+        self._save_tags()
+        await self._broadcast(json.dumps({"tags": list(validated.values())}))
+        return web.json_response({"restored": len(validated)})
 
     async def run(self):
         runner = web.AppRunner(self.app)
