@@ -1392,6 +1392,8 @@ refresh();setInterval(refresh,5000);
         """Restore tag records from an AP-compatible JSON database backup."""
         parsed = await self._request_data(request)
         payload = parsed.get("_files", {}).get("file") or parsed.get("_files", {}).get("json")
+        if payload is None and isinstance(parsed.get("json"), str):
+            payload = parsed["json"].encode("utf-8")
         if payload is None:
             raw = await request.read()
             payload = raw if raw else None
