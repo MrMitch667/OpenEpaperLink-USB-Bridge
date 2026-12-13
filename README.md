@@ -4,7 +4,7 @@ A Home Assistant add-on that connects an **ESP32-H2 running OpenEPaperLink firmw
 
 The bridge runs an AP-style HTTP and WebSocket service on port **8080** and communicates with the H2 through its native USB Serial/JTAG interface. The Home Assistant integration itself does not need to be modified.
 
-<sub>Current development version: 0.2.18 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
+<sub>Current development version: 0.2.19 — early development. Tag discovery, image delivery for supported hardware, common tag commands, and nRF52811 Newton M3 OTA firmware transfer are implemented. The OTA page runs its upload/status JavaScript correctly, honors the tag/firmware query parameters, and normalizes bytes-like firmware payloads, and splits DATA_CHUNK transfers at the radio's 4 KB block boundaries; this is not yet a complete AP replacement.</sub>
 
 ## Install
 
@@ -31,7 +31,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Decoding of STATUS, full and short CHECKIN, DATA_NEEDED, BLOCK_SERVED, transfer and tag-return events.
 - Tag database fields populated from the tag's 21-byte `AvailDataReq`, including hardware type, firmware version, battery, temperature, signal quality, channel and wake-up reason.
 - AP-compatible tag database pagination (`/get_db?pos=...`) and persistent tag inventory.
-- AP-facing HTTP endpoints: `/`, `/sysinfo`, `/get_ap_config`, `/get_wifi_config` (returns the H2 radio MAC and empty Wi-Fi fields), `/get_db`, `/current/{MAC}.raw`, `/save_apcfg`, `/save_cfg`, `/tag_cmd`, `/led_flash`, and `/imgupload`.
+- AP-facing HTTP endpoints used by py-oepl and the official Home Assistant integration: `/`, `/sysinfo`, `/get_ap_config`, `/get_wifi_config`, `/get_ssid_list`, `/get_db`, `/tagtypes/{HWTYPE}.json`, `/current/{MAC}.raw`, `/save_apcfg`, `/save_cfg`, `/save_wifi_config`, `/backup_db`, `/restore_db`, `/reboot`, `/tag_cmd`, `/led_flash`, and `/imgupload`. Tag-type definitions are fetched from the official OpenEPaperLink repository and cached persistently. Wi-Fi scan/configuration endpoints return the correct unsupported response because the ESP32-H2 has no Wi-Fi hardware.
 - AP-facing WebSocket endpoint `/ws`, including periodic system status, tag check-in updates and transfer-complete notifications.
 - H2 channel/power/LED configuration and cancel-pending support.
 - Tag commands: clear pending, refresh the last delivered image, reboot tag, scan, reset settings, deep sleep and LED flash patterns.
@@ -44,7 +44,7 @@ The add-on listens on all container interfaces and publishes TCP port 8080. Do n
 - Reapply saved H2 radio settings after USB reconnects and restore interrupted pending image transfers when the tag checks in again.
 - Initial image-conversion profiles for Solum M3 5.85-inch BWR (`hwType 0x41`) and BW (`hwType 0x42`) displays.
 
-## Important limitations in 0.2.3
+## Important limitations in 0.2.19
 
 This release is still an integration-development build:
 
