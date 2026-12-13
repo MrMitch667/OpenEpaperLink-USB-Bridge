@@ -1328,7 +1328,7 @@ refresh();setInterval(refresh,5000);
         official definitions persistently and serve them with AP semantics.
         """
         filename = str(request.match_info.get("filename", ""))
-        if not re.fullmatch(r"[0-9A-Fa-f]{2,4}\\.json", filename):
+        if not re.fullmatch(r"[0-9A-Fa-f]{2,4}\.json", filename):
             raise web.HTTPBadRequest(text="Invalid tag type filename")
 
         cache_dir = self.data_dir / "tagtypes"
@@ -1343,7 +1343,7 @@ refresh();setInterval(refresh,5000);
 
         url = (
             "https://raw.githubusercontent.com/OpenEPaperLink/"
-            f"OpenEPaperLink/master/resources/tagtypes/{filename.upper()}"
+            f"OpenEPaperLink/master/resources/tagtypes/{filename[:-5].upper()}.json"
         )
         try:
             timeout = aiohttp.ClientTimeout(total=10)
